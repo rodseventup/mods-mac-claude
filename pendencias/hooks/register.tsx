@@ -24,6 +24,8 @@ const concluidos = atom({ plugin: 'pendencias', key: 'concluidos' } as const, []
 // Itens novos (lembrete, evento, pendência do Claude): aviso na faixa por 5 min + ponto no selo até ver.
 const novidades = atom({ plugin: 'pendencias', key: 'novidades' } as const, [], { shape: 'novos-1' })
 const agendaOk = atom({ plugin: 'pendencias', key: 'agendaOk' } as const, [], { shape: 'agok-1' })
+// Card "Pendências programadas": começa recolhido; clicar no título abre/fecha
+const progAberto = atom({ plugin: 'pendencias', key: 'progAberto' } as const, false, { shape: 'progab-1' })
 const chaveEv = (ev: { titulo: string; inicio: string }) => `${ev.titulo}|${ev.inicio}`
 // Código curto da chave para key/scope da UI (escopo de hover aceita no máximo 64 caracteres)
 const curto = (texto: string) => {
@@ -33,7 +35,7 @@ const curto = (texto: string) => {
 }
 
 const COR_ATRASO = '#ff9f0a'
-const COR_PEND = '#8b6fd6'
+const COR_PEND = '#d97757' // laranja do Claude (selo ✎ na faixa e setas das memórias)
 const COR_NEUTRA = '#6c7a89'
 const INVISIVEL = 'rgba(0,0,0,0)'
 const SELO_W = 30
@@ -72,11 +74,13 @@ const ICONE = {
   // caixa de arquivo = arquivar memória
   arquivo: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><rect x="2" y="3" width="12" height="3" rx="0.8" fill="none" stroke="${COR_ICONE}" stroke-width="1.2"/><path d="M3 6 V12.5 H13 V6" fill="none" stroke="${COR_ICONE}" stroke-width="1.2" stroke-linejoin="round"/><path d="M6.5 8.6 H9.5" stroke="${COR_ICONE}" stroke-width="1.2" stroke-linecap="round"/></svg>`,
   // lixeira = apagar
+  // seta para cima = adiantar para hoje
+  adiantar: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><circle cx="8" cy="8" r="6.6" fill="none" stroke="${COR_ICONE}" stroke-width="1.2"/><path d="M8 11.2 V5 M5.4 7.4 L8 4.8 L10.6 7.4" fill="none" stroke="${COR_ICONE}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   lixo: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><path d="M3 4.5 H13 M6.5 4.5 V3 H9.5 V4.5 M4.4 4.5 L5.1 13.2 H10.9 L11.6 4.5" fill="none" stroke="${COR_ICONE}" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 6.8 V11 M9 6.8 V11" stroke="${COR_ICONE}" stroke-width="1.1" stroke-linecap="round"/></svg>`,
 }
 
 // Cores dos cards (uma por assunto)
-const COR_CARD = { agenda: '#4a8fe7', hoje: '#20a99a', atrasados: '#e8863a', claude: '#d97757' }
+const COR_CARD = { agenda: '#4a8fe7', hoje: '#20a99a', programadas: '#7a6fd6', atrasados: '#e8863a', claude: '#d97757' }
 // "#rrggbb" + transparência → "rgba(r,g,b,a)"
 const tinta = (hex: string, a: number) => {
   const n = parseInt(hex.slice(1), 16)
@@ -98,6 +102,8 @@ function iconeCard(tipo: string, cor: string): string {
       ? `<rect x="2.5" y="3.5" width="11" height="10" rx="2" ${s}/><path d="M2.5 6.8 H13.5 M5.5 2 V4.5 M10.5 2 V4.5" ${s}/>`
       : tipo === 'hoje'
         ? `<circle cx="8" cy="8" r="5.8" ${s}/><path d="M5.4 8.2 L7.2 10 L10.8 6.2" ${s}/>`
+        : tipo === 'programadas'
+          ? `<circle cx="8" cy="8" r="5.8" ${s}/><path d="M8 4.6 V8 L10.4 9.6" ${s}/>`
         : tipo === 'atrasados'
           ? `<path d="M8 2.2 L14 13 H2 Z" ${s}/><path d="M8 6.5 V9.3" ${s}/><circle cx="8" cy="11.2" r="0.6" fill="${cor}"/>`
           : // claude: estrela de raios
@@ -309,9 +315,21 @@ async function concluir($: EngineInterface, r: Lembrete): Promise<void> {
   await lerExternas($)
 }
 
+// Botão ↑: traz um lembrete programado para hoje (muda a data no Lembretes; sincroniza com o iPhone).
+async function adiantar($: EngineInterface, r: Lembrete): Promise<void> {
+  if (r.id === '') return
+  try {
+    const res = (await rodarApp($, ['--vence-id', r.id, '--vence', 'hoje'])) as { ok?: boolean }
+    if (res.ok !== true) $.ui.toast('Não consegui trazer esse lembrete para hoje.')
+  } catch {
+    $.ui.toast('Não consegui trazer esse lembrete para hoje.')
+  }
+  await lerExternas($)
+}
+
 // Pendências do Claude: linhas do MEMORY.md deste projeto (só memórias de projeto)
 // cujo resumo diz que algo falta, não foi commitado, está inativo ou aberto.
-const SINAL_PENDENTE = /falta|faltam|n[ãa]o commitado|pendente|nada executado|inativo|n[ãa]o corrigido|aberto em prod/i
+const SINAL_PENDENTE = /falta|faltam|agendad|n[ãa]o commitado|pendente|nada executado|inativo|n[ãa]o corrigido|aberto em prod/i
 
 async function lerClaude($: EngineInterface): Promise<void> {
   try {
@@ -661,6 +679,7 @@ export const register: Register = on => {
     const Svg = 'Svg' in elementos ? elementos.Svg : undefined
     const Markdown = 'Markdown' in elementos ? elementos.Markdown : undefined
     const memAberta = await read($, aberta)
+    const progAbertoP = await read($, progAberto)
     const okAgendaP = new Set(await read($, agendaOk))
     const ext = await visiveis($)
     const cla = await read($, claude)
@@ -673,7 +692,7 @@ export const register: Register = on => {
 
     // Card colorido (como as listas inteligentes do Lembretes): fundo tingido na cor do
     // assunto, ícone + título na cor, e o número grande e forte à direita.
-    const Card = (p: { titulo: string; cor: string; icone: string; numero?: number; extra?: string; children?: unknown }) => (
+    const Card = (p: { titulo: string; cor: string; icone: string; numero?: number; extra?: string; aberto?: boolean; alternar?: () => void; children?: unknown }) => (
       <Box
         flexDirection="column"
         marginTop="sm"
@@ -686,9 +705,19 @@ export const register: Register = on => {
         <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="xs">
           <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={1} minWidth={0}>
             {Svg !== undefined && <Svg source={iconeCard(p.icone, '#ffffff')} alt={`ícone ${p.titulo}`} width={16} height={16} />}
-            <Text size="footnote" weight="bold" color="#ffffff" wrap="truncate-end">
-              {p.titulo}
-            </Text>
+            {p.alternar !== undefined ? (
+              // título clicável: abre/fecha o card
+              <Button key={`tg-${p.icone}`} plain hover={{ underline: true, scope: `tg-${p.icone}` }} onPress={() => p.alternar!()}>
+                <Text size="footnote" weight="bold" color="#ffffff" wrap="truncate-end">
+                  {p.aberto === true ? '▾ ' : '▸ '}
+                  {p.titulo}
+                </Text>
+              </Button>
+            ) : (
+              <Text size="footnote" weight="bold" color="#ffffff" wrap="truncate-end">
+                {p.titulo}
+              </Text>
+            )}
             {p.extra !== undefined && (
               <Text size={T} color="rgba(255,255,255,0.75)">
                 {p.extra}
@@ -721,12 +750,12 @@ export const register: Register = on => {
         </Box>
       ) : (
         <Button key={`b-${p.chave}`} plain dimColor onPress={() => p.acao()}>
-          <Text size={T}>{p.rotulo === 'Concluir' || p.rotulo === 'Resolvido' || p.rotulo.startsWith('Visto') || p.rotulo.startsWith('Voltar') ? '✓' : p.rotulo === 'Responder' || p.rotulo === 'Conversar' ? '↩' : p.rotulo === 'Arquivar' ? '▤' : '✕'}</Text>
+          <Text size={T}>{p.rotulo === 'Concluir' || p.rotulo === 'Resolvido' || p.rotulo.startsWith('Visto') || p.rotulo.startsWith('Voltar') ? '✓' : p.rotulo === 'Responder' || p.rotulo === 'Conversar' ? '↩' : p.rotulo === 'Arquivar' ? '▤' : p.rotulo.startsWith('Adiantar') ? '↑' : '✕'}</Text>
         </Button>
       )
 
     // Um lembrete: ● [envelope] título … data  (✓) (lixeira)
-    const Item = (p: { r: Lembrete }) => {
+    const Item = (p: { r: Lembrete; adiantar?: boolean }) => {
       const titulo = p.r.deEmail ? p.r.titulo.replace(/^📧\s*/, '') : p.r.titulo
 
       return (
@@ -761,6 +790,9 @@ export const register: Register = on => {
                 {vencimento(p.r)}
               </Text>
             </Box>
+          )}
+          {p.adiantar === true && (
+            <Acao chave={`ad-${p.r.id}`} svg={ICONE.adiantar} rotulo="Adiantar para hoje" acao={() => adiantar($, p.r)} />
           )}
           <Acao chave={`ok-${p.r.id}`} svg={ICONE.ok} rotulo="Concluir" acao={() => concluir($, p.r)} />
           <Acao chave={`lx-${p.r.id}`} svg={ICONE.lixo} rotulo="Apagar" acao={() => apagar($, p.r)} />
@@ -841,9 +873,23 @@ export const register: Register = on => {
                 +{hojeTodos.length - 12} para hoje
               </Text>
             )}
-            {programados.length > 0 && (
+          </Card>
+        )}
+
+        {ext !== null && programados.length > 0 && (
+          <Card
+            titulo="Pendências programadas"
+            cor={COR_CARD.programadas}
+            icone="programadas"
+            numero={programados.length}
+            extra={progAbertoP ? undefined : `próxima ${programados[0]!.quando ?? ''}`}
+            aberto={progAbertoP}
+            alternar={() => update($, progAberto, v => !v)}
+          >
+            {progAbertoP && programados.slice(0, 20).map(r => <Item key={`pg-${r.id}`} r={r} adiantar />)}
+            {progAbertoP && programados.length > 20 && (
               <Text size={T} dimColor>
-                {programados.length} {programados.length === 1 ? 'programado' : 'programados'} · próximo {programados[0]!.quando ?? ''}
+                +{programados.length - 20} programadas
               </Text>
             )}
           </Card>

@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
+let progAb = false
 const ext = {
   permitido: true,
   em: 0,
@@ -22,6 +23,8 @@ function estado(on: Parameters<Parameters<typeof test>[1]>[1]) {
       ? { shape: 'ext-2', value: ext }
       : k.includes('claude')
         ? { shape: 'pend-1', value: [{ titulo: 'Cobrança inadimplentes', motivo: 'faltam os 2 testes manuais', arquivo: 'project_cobranca.md' }] }
+        : k.includes('progAberto')
+        ? { shape: 'progab-1', value: progAb }
         : k.includes('aberta')
           ? { shape: 'aberta-1', value: { arquivo: 'project_cobranca.md', texto: 'Detalhe completo da memória de cobrança' } }
           : k.includes('agendaOk')
@@ -62,9 +65,10 @@ test('painel desenha cards e ✓', async ($, on) => {
     props: { title: 'Pendências', isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
   } as never)
   expect(await ui.find({ type: 'Text', text: /Pendências de hoje/ })).toBeTruthy()
-  // data futura não aparece na lista de hoje, só no resumo "programados"
+  // data futura não aparece na lista de hoje: vai para o card "Pendências programadas", recolhido
   expect(await ui.find({ type: 'Text', text: /Pagar: fatura do cartão/ })).toBeFalsy()
-  expect((await ui.find({ type: 'Text', text: /programado/ }))?.text).toContain('09/12')
+  expect((await ui.find({ type: 'Text', text: /Pendências programadas$/ }))?.text).toContain('▸')
+  expect((await ui.find({ type: 'Text', text: /^próxima/ }))?.text).toBe('próxima 09/12')
   // veio de e-mail: o 📧 vira ícone desenhado (envelope) e sai do texto
   expect((await ui.find({ type: 'Text', text: /Responder: proposta — Ana/ }))?.text).toBe('Responder: proposta — Ana')
   expect(await ui.find({ type: 'Svg', alt: 'veio de e-mail' } as never)).toBeTruthy()
@@ -86,4 +90,17 @@ test('painel desenha cards e ✓', async ($, on) => {
   expect(await ui.find({ type: 'Svg', alt: 'Visto: tirar da faixa' } as never)).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /venceu 09\/03/ })).toBeTruthy()
   await ui.unmount()
+})
+
+test('programadas aberto lista as futuras com ↑ adiantar', async ($, on) => {
+  progAb = true
+  estado(on)
+  const ui = await $.ui.mount({
+    plugin: 'pendencias', component: 'Pane', requestId: 'pendencias', surface: 'desktop',
+    props: { title: 'Pendências', isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+  } as never)
+  expect((await ui.find({ type: 'Text', text: /Pendências programadas$/ }))?.text).toContain('▾')
+  expect(await ui.find({ type: 'Text', text: /Pagar: fatura do cartão/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Svg', alt: 'Adiantar para hoje' } as never)).toBeTruthy()
+  progAb = false
 })

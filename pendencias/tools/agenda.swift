@@ -72,6 +72,23 @@ if let chave = arg("--definir-vence"), let vence = arg("--vence").flatMap(compon
   exit(0)
 }
 
+// ---- Modo "vence-id": muda a data de um lembrete pelo identificador (botão "adiantar para hoje").
+// Uso: agenda --vence-id "<calendarItemIdentifier>" --vence hoje
+if let id = arg("--vence-id"), let vence = arg("--vence").flatMap(componentesData) {
+  var ok = false
+  if okLembretes, let r = loja.calendarItem(withIdentifier: id) as? EKReminder {
+    // mantém a hora, se tinha; só troca o dia
+    var c = vence
+    if let antes = r.dueDateComponents, antes.hour != nil, c.hour == nil { c.hour = antes.hour; c.minute = antes.minute }
+    r.dueDateComponents = c
+    // alarme antigo (do dia futuro) não serve mais
+    if let alarmes = r.alarms { for a in alarmes where a.absoluteDate != nil { r.removeAlarm(a) } }
+    ok = (try? loja.save(r, commit: true)) != nil
+  }
+  print("{\"ok\":\(ok)}")
+  exit(0)
+}
+
 // Chaves apagadas pela pessoa: a vigia nunca recria esses itens (o e-mail segue intocado).
 let arquivoIgnorados = FileManager.default.homeDirectoryForCurrentUser
   .appendingPathComponent("Library/Application Support/Monitor Mac/ignorados.txt")

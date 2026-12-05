@@ -674,7 +674,7 @@ export const register: Register = on => {
                       <Text size="caption" wrap="truncate-end">
                         <Text color={acabouAqui ? COR_ACABOU : st.cor}>●{' '}</Text>
                         <Text
-                          color={st.espera ? COR_ESPERA : fim ? COR_ACABOU : x.propria ? DESTAQUE : undefined}
+                          color={st.espera ? COR_ESPERA : fim ? COR_ACABOU : undefined}
                           weight={st.espera || fim || x.propria ? 'semibold' : 'regular'}
                           dimColor={st.parada && !x.propria && !fim}
                         >
@@ -925,7 +925,7 @@ export const register: Register = on => {
                     </Text>
                     <Text
                       size={T}
-                      color={st.espera ? COR_ESPERA : fim ? COR_ACABOU : x.propria ? DESTAQUE : undefined}
+                      color={st.espera ? COR_ESPERA : fim ? COR_ACABOU : undefined}
                       weight={st.espera || fim || x.propria ? 'semibold' : 'regular'}
                       dimColor={st.parada && !x.propria && !fim}
                     >
@@ -940,7 +940,7 @@ export const register: Register = on => {
                   </Box>
                 )}
                 <Box flexShrink={0}>
-                  <Text size={T} tabular color={x.propria ? DESTAQUE : undefined} dimColor={st.parada && !x.propria}>
+                  <Text size={T} tabular dimColor={st.parada && !x.propria}>
                     {ram(x.ramBytes)}
                   </Text>
                 </Box>

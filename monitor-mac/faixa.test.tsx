@@ -39,7 +39,7 @@ test('faixa desenha', async ($, on) => {
     expect(nomeFim?.props?.color).toBe('#34c759')
     // nesta sessão: nome segue no azul de destaque, só a bolinha fica verde
     const nomeAtual = (await ui.find({ type: 'Text', text: /^Atual$/ })) as { props?: { color?: string } } | undefined
-    expect(nomeAtual?.props?.color).toBe('suggestion')
+    expect(nomeAtual?.props?.color).toBeUndefined()
     const bolinhas = (await ui.findAll({ type: 'Text', text: /^● $/ } as never)) as { props?: { color?: string } }[]
     expect(bolinhas.filter(b => b.props?.color === '#34c759').length).toBe(2)
     // GB e ✕ sempre visíveis ao lado do nome (sem mouse por cima)

@@ -50,7 +50,7 @@ Os painéis abrem com um clique na barra ou com `/monitor` e `/pendencias`.
 | **SWP** | Swap: memória que o Mac jogou no disco por falta de RAM (só aparece quando há). | Abre o painel **Monitor**. |
 | **SSD** | Espaço livre no disco. | Abre o painel **Monitor**. |
 | **🔔 número** | Lembretes de hoje e atrasados. | Abre o painel **Pendências**. |
-| **✎ número** | Pendências que o Claude anotou na memória deste projeto. | Abre o painel **Pendências**. |
+| **✎ número** (laranja, cor do Claude) | Pendências que o Claude anotou na memória deste projeto. | Abre o painel **Pendências**. |
 
 **Cores dos selos do Mac** (temperatura, RAM, SWP, SSD): vão do **verde** (tranquilo) ao **amarelo** (atenção) e ao **vermelho** (crítico).
 Um **pontinho laranja** no 🔔 ou no ✎ quer dizer que chegou coisa nova que você ainda não viu.
@@ -66,8 +66,8 @@ Um **pontinho laranja** no 🔔 ou no ✎ quer dizer que chegou coisa nova que v
   - **verde** = **acabou de trabalhar e você ainda não abriu**. Some quando você clica nela, quando
     escreve nela ou quando ela volta a trabalhar;
   - **cinza** = parada, e você já viu.
-- A sessão **em destaque** (azul e negrito) é a que você está usando agora. Quando ela termina,
-  só a **bolinha** fica verde (o nome segue azul); some quando você escreve nela ou clica no nome dela.
+- A sessão **em negrito** (cor normal do texto: branco no modo escuro) é a que você está usando agora.
+  Quando ela termina, só a **bolinha** fica verde; some quando você escreve nela ou clica no nome dela.
 - **📡 (antena)**: a sessão está com o **Controle Remoto** ligado, ou seja, dá para continuar
   ela pelo celular ou pelo claude.ai.
 - **GB**: quanta memória (RAM) aquela sessão está usando.
@@ -93,9 +93,12 @@ Barras de RAM, swap e disco, temperatura, pressão de memória, histórico do us
   (não mexe na agenda); clicar de novo devolve.
 - **Pendências de hoje**: lista "Pendências" do app Lembretes mais os lembretes de outras
   listas que vencem hoje. **✓ conclui** o lembrete; **🗑 apaga**. Sincroniza com o iPhone pelo iCloud.
+- **Pendências programadas** (roxo): o que tem data futura. Começa **recolhido**, mostrando só
+  quantas são e a data da próxima; clique no título (▸) para abrir. Cada item tem **↑ trazer para
+  hoje** (muda a data no Lembretes), **✓ concluir** e **🗑 apagar**.
 - **Atrasados em outras listas**: o que venceu e ficou para trás.
 - **Pendências Claude**: itens da memória do Claude neste projeto que dizem que algo ficou
-  pendente. Clique no título para ler; **↩ Conversar** escreve o assunto na caixa de mensagem;
+  pendente (palavras como "falta", "pendente", "agendado"). Clique no título para ler; **↩ Conversar** escreve o assunto na caixa de mensagem;
   **✓ Resolvido** marca como feito; **🗄 Arquivar** tira da memória (dá para voltar: o arquivo vai
   para `memory/arquivo/`).
 
