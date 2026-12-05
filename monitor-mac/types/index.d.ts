@@ -38,6 +38,7 @@ declare module 'claude-code' {
   interface PluginState {
     'monitor-mac': {
       agora: Shaped<Amostra | null>
+      acabou: Shaped<string[]>
       inicio: Shaped<Amostra | null>
       historico: Shaped<number[]>
       erro: Shaped<string | null>

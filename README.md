@@ -63,8 +63,11 @@ Um **pontinho laranja** no 🔔 ou no ✎ quer dizer que chegou coisa nova que v
 - **Bolinha ● e cor do nome**:
   - **azul** = o Claude está trabalhando nessa sessão;
   - **laranja** = está **esperando você**: uma pergunta, uma decisão ou uma permissão para continuar;
-  - **cinza** = parada, sem nada acontecendo.
-- A sessão **em destaque** (cor e negrito) é a que você está usando agora.
+  - **verde** = **acabou de trabalhar e você ainda não abriu**. Some quando você clica nela, quando
+    escreve nela ou quando ela volta a trabalhar;
+  - **cinza** = parada, e você já viu.
+- A sessão **em destaque** (azul e negrito) é a que você está usando agora. Quando ela termina,
+  só a **bolinha** fica verde (o nome segue azul); some quando você escreve nela ou clica no nome dela.
 - **📡 (antena)**: a sessão está com o **Controle Remoto** ligado, ou seja, dá para continuar
   ela pelo celular ou pelo claude.ai.
 - **GB**: quanta memória (RAM) aquela sessão está usando.

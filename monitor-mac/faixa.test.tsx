@@ -6,7 +6,7 @@ const amostra = {
   temp: { cpu: 48, estado: 'nominal' }, contexto: { pct: 34, tokens: 68000, janela: 200000 }, apps: [],
   appsSwap: [{ nome: 'Dia', ramBytes: 3e9, processos: 36, comprimido: 218 * 2 ** 20 }],
   sessoes: [
-    { pid: 10, id: 'local_a', propria: true, nome: 'Atual', pasta: 'projeto', status: 'busy', origem: 'App', remoto: false, ramBytes: 1e9 },
+    { pid: 10, id: 'local_a', propria: true, nome: 'Atual', pasta: 'projeto', status: 'idle', origem: 'App', remoto: false, ramBytes: 1e9 },
     { pid: 11, id: 'local_b', propria: false, nome: 'Revisar relatório trimestral', pasta: 'projeto', status: 'idle', origem: 'App', remoto: false, ramBytes: 1e9 },
   ],
 }
@@ -14,7 +14,7 @@ const amostra = {
 test('faixa desenha', async ($, on) => {
   on('state.get', (_, e) => {
     const k = JSON.stringify(e)
-    const v = k.includes('agora') || k.includes('inicio') ? { shape: 'amostra-7', value: amostra } : k.includes('historico') ? { shape: 'historico-1', value: [] } : k.includes('pendSelos') ? { shape: 'pendselos-3', value: [{ id: 'claude', texto: '3', icone: 'lapis', cor: '#8b6fd6', alt: '3 pendências do Claude', novo: false }, { id: 'avisos', texto: '12', icone: 'sino', cor: '#ff9f0a', alt: '12 pendências (lista Pendências, atrasados e de hoje)', novo: true }] } : { shape: 'erro-1', value: null }
+    const v = k.includes('agora') || k.includes('inicio') ? { shape: 'amostra-7', value: amostra } : k.includes('historico') ? { shape: 'historico-1', value: [] } : k.includes('acabou') ? { shape: 'acabou-1', value: ['local_a', 'local_b'] } : k.includes('pendSelos') ? { shape: 'pendselos-3', value: [{ id: 'claude', texto: '3', icone: 'lapis', cor: '#8b6fd6', alt: '3 pendências do Claude', novo: false }, { id: 'avisos', texto: '12', icone: 'sino', cor: '#ff9f0a', alt: '12 pendências (lista Pendências, atrasados e de hoje)', novo: true }] } : { shape: 'erro-1', value: null }
 
     return { value: { value: v, version: 1 } }
   })
@@ -34,6 +34,14 @@ test('faixa desenha', async ($, on) => {
     if (surface === 'desktop') expect(selo?.props?.alt).toBe('Contexto usado desta sessão: 34%')
     console.log(surface, 'texto:', t?.text ?? '(nada)')
     expect(t).toBeTruthy()
+    // sessão que acabou de trabalhar e não foi aberta: nome em verde
+    const nomeFim = (await ui.find({ type: 'Text', text: /^Revisar relatório trimestral$/ })) as { props?: { color?: string } } | undefined
+    expect(nomeFim?.props?.color).toBe('#34c759')
+    // nesta sessão: nome segue no azul de destaque, só a bolinha fica verde
+    const nomeAtual = (await ui.find({ type: 'Text', text: /^Atual$/ })) as { props?: { color?: string } } | undefined
+    expect(nomeAtual?.props?.color).toBe('suggestion')
+    const bolinhas = (await ui.findAll({ type: 'Text', text: /^● $/ } as never)) as { props?: { color?: string } }[]
+    expect(bolinhas.filter(b => b.props?.color === '#34c759').length).toBe(2)
     // GB e ✕ sempre visíveis ao lado do nome (sem mouse por cima)
     expect(await ui.find({ type: 'Text', text: / – .+ GB/ })).toBeTruthy()
     expect(await ui.find({ type: 'Text', text: /✕/ })).toBeTruthy()
@@ -44,7 +52,7 @@ test('faixa desenha', async ($, on) => {
 test('painel desenha', async ($, on) => {
   on('state.get', (_, e) => {
     const k = JSON.stringify(e)
-    const v = k.includes('agora') || k.includes('inicio') ? { shape: 'amostra-7', value: amostra } : k.includes('historico') ? { shape: 'historico-1', value: [] } : k.includes('pendSelos') ? { shape: 'pendselos-3', value: [{ id: 'claude', texto: '3', icone: 'lapis', cor: '#8b6fd6', alt: '3 pendências do Claude', novo: false }, { id: 'avisos', texto: '12', icone: 'sino', cor: '#ff9f0a', alt: '12 pendências (lista Pendências, atrasados e de hoje)', novo: true }] } : { shape: 'erro-1', value: null }
+    const v = k.includes('agora') || k.includes('inicio') ? { shape: 'amostra-7', value: amostra } : k.includes('historico') ? { shape: 'historico-1', value: [] } : k.includes('acabou') ? { shape: 'acabou-1', value: ['local_a', 'local_b'] } : k.includes('pendSelos') ? { shape: 'pendselos-3', value: [{ id: 'claude', texto: '3', icone: 'lapis', cor: '#8b6fd6', alt: '3 pendências do Claude', novo: false }, { id: 'avisos', texto: '12', icone: 'sino', cor: '#ff9f0a', alt: '12 pendências (lista Pendências, atrasados e de hoje)', novo: true }] } : { shape: 'erro-1', value: null }
 
     return { value: { value: v, version: 1 } }
   })

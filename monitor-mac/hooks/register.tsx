@@ -285,6 +285,77 @@ async function idProprio($: EngineInterface): Promise<string> {
   return propriaId
 }
 
+// ---------- Sessão que acabou de trabalhar e você ainda não abriu ----------
+// Arquivo comum a todas as sessões (sessoes-acabou.json): id da sessão → quando acabou.
+// Marca quando uma sessão passa de "trabalhando" para "parada". Desmarca quando você clica
+// nela, quando ela volta a trabalhar ou a esperar você, e quando você escreve nela.
+const COR_ACABOU = '#34c759'
+const acabou = atom({ plugin: 'monitor-mac', key: 'acabou' } as const, [], { shape: 'acabou-1' })
+const statusAntes = new Map<string, string>()
+let minhaHostId = ''
+async function arqAcabou($: EngineInterface): Promise<string> {
+  const info = await $.session.info()
+
+  return `${info.transcriptPath.split('/.claude/')[0] ?? ''}/Library/Application Support/Monitor Mac/sessoes-acabou.json`
+}
+async function lerAcabou($: EngineInterface): Promise<Record<string, number>> {
+  try {
+    return JSON.parse(String(await $.fs.read(await arqAcabou($)))) as Record<string, number>
+  } catch {
+    return {}
+  }
+}
+async function publicarAcabou($: EngineInterface, j: Record<string, number>): Promise<void> {
+  const ids = Object.keys(j).sort()
+  await update($, acabou, atual => (atual.length === ids.length && atual.every((x, i) => x === ids[i]) ? atual : ids))
+}
+async function marcarAcabou($: EngineInterface, sessoes: Sessao[]): Promise<void> {
+  try {
+    const j = await lerAcabou($)
+    let mudou = false
+    const vivas = new Set(sessoes.map(x => x.id))
+    for (const k of Object.keys(j)) {
+      if (!vivas.has(k)) {
+        delete j[k]
+        mudou = true
+      }
+    }
+    for (const x of sessoes) {
+      if (x.id === '') continue
+      if (x.propria) minhaHostId = x.id
+      const agoraSt = estado(x.status)
+      const antes = statusAntes.get(x.id)
+      statusAntes.set(x.id, x.status)
+      if (!agoraSt.parada) {
+        if (x.id in j) {
+          delete j[x.id]
+          mudou = true
+        }
+      } else if (antes !== undefined && !estado(antes).parada && !estado(antes).espera && !(x.id in j)) {
+        j[x.id] = Date.now()
+        mudou = true
+      }
+    }
+    if (mudou) await $.fs.write(await arqAcabou($), JSON.stringify(j))
+    await publicarAcabou($, j)
+  } catch {
+    // só um enfeite: sem ele a barra continua igual
+  }
+}
+async function desmarcarAcabou($: EngineInterface, id: string): Promise<void> {
+  if (id === '') return
+  try {
+    const j = await lerAcabou($)
+    if (id in j) {
+      delete j[id]
+      await $.fs.write(await arqAcabou($), JSON.stringify(j))
+    }
+    await publicarAcabou($, j)
+  } catch {
+    // ignora
+  }
+}
+
 async function medir($: EngineInterface): Promise<void> {
   if (medindo) return
   medindo = true
@@ -296,6 +367,7 @@ async function medir($: EngineInterface): Promise<void> {
     })
     leituras += 1
     const a = { ...analisar(r.stdout, await idProprio($)), custoMs: Date.now() - comeco, contexto: await lerContexto($) }
+    void marcarAcabou($, a.sessoes)
     comSwap = a.swapUsado >= 50 * 2 ** 20
     await update($, agora, () => a)
     await update($, inicio, atual => atual ?? a)
@@ -444,11 +516,24 @@ function barraSvg(valor: number, cor: string): string {
 }
 
 export const register: Register = on => {
+  // Você escreveu nesta sessão ou abriu esta sessão: ela não está mais "acabou e não vista".
+  on('prompt.submit', async ($, e, next) => {
+    void desmarcarAcabou($, minhaHostId)
+
+    return next(e)
+  })
+  on('session.attach', async ($, e, next) => {
+    void desmarcarAcabou($, minhaHostId)
+
+    return next(e)
+  })
+
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'monitor', description: 'Abre o painel Monitor (RAM, swap, disco, sessões)' })
     void medir($)
     $.clock.every(INTERVALO_MS, () => medir($))
     void lerPendSelos($)
+    void lerAcabou($).then(j => publicarAcabou($, j))
     $.clock.every(5000, () => lerPendSelos($))
     void $.ui.open({ id: PAINEL, title: TITULO })
 
@@ -514,6 +599,7 @@ export const register: Register = on => {
     // Ordem: a sessão atual sempre primeiro; as outras na ordem em que foram abertas
     // (fixa, para nada trocar de lugar embaixo do mouse).
     const pend = await read($, pendSelos)
+    const fimSet = new Set(await read($, acabou))
     const outras = [...a.sessoes].sort((x, y) => Number(y.propria) - Number(x.propria) || x.pid - y.pid)
 
     return (
@@ -570,8 +656,13 @@ export const register: Register = on => {
           <Box flexDirection="row" alignItems="center" flexWrap="wrap" columnGap="sm" rowGap="xs">
             {outras.map(x => {
               const st = estado(x.status)
+              // acabou: nas outras sessões, bolinha e nome verdes; nesta, só a bolinha (o nome segue azul)
+              const acabouAqui = fimSet.has(x.id) && st.parada
+              const fim = acabouAqui && !x.propria
               const irParaSessao = async () => {
-                if (x.id !== '' && !x.propria) await $.process.run(['open', `claude://code/continue?session=${x.id}`])
+                if (x.id === '') return
+                await desmarcarAcabou($, x.id)
+                if (!x.propria) await $.process.run(['open', `claude://code/continue?session=${x.id}`])
               }
 
               return (
@@ -581,11 +672,11 @@ export const register: Register = on => {
                   <Box key={`nome-${x.pid}`} flexShrink={1} minWidth={0}>
                     <Button key={`faixa-${x.pid}`} plain onPress={irParaSessao}>
                       <Text size="caption" wrap="truncate-end">
-                        <Text color={st.cor}>●{' '}</Text>
+                        <Text color={acabouAqui ? COR_ACABOU : st.cor}>●{' '}</Text>
                         <Text
-                          color={st.espera ? COR_ESPERA : x.propria ? DESTAQUE : undefined}
-                          weight={st.espera || x.propria ? 'semibold' : 'regular'}
-                          dimColor={st.parada && !x.propria}
+                          color={st.espera ? COR_ESPERA : fim ? COR_ACABOU : x.propria ? DESTAQUE : undefined}
+                          weight={st.espera || fim || x.propria ? 'semibold' : 'regular'}
+                          dimColor={st.parada && !x.propria && !fim}
                         >
                           {x.remoto ? '📡 ' : ''}
                           {x.nome}
@@ -706,6 +797,7 @@ export const register: Register = on => {
     const rDisco = riscoDisco(discoPct)
     const rSwap = riscoSwap(a.swapUsado)
     const remotas = a.sessoes.filter(x => x.remoto).length
+    const fimPainel = new Set(await read($, acabou))
     const esperando = a.sessoes.filter(x => estado(x.status).espera).length
 
     return (
@@ -812,6 +904,8 @@ export const register: Register = on => {
           )}
           {a.sessoes.map(x => {
             const st = estado(x.status)
+            const acabouAqui = fimPainel.has(x.id) && st.parada
+            const fim = acabouAqui && !x.propria
 
             return (
               <Box key={`s${x.pid}`} flexDirection="row" alignItems="center" gap="xs">
@@ -821,17 +915,19 @@ export const register: Register = on => {
                     plain
                     hover={{ underline: true }}
                     onPress={async () => {
-                      if (x.id !== '') await $.process.run(['open', `claude://code/continue?session=${x.id}`])
+                      if (x.id === '') return
+                      await desmarcarAcabou($, x.id)
+                      if (!x.propria) await $.process.run(['open', `claude://code/continue?session=${x.id}`])
                     }}
                   >
-                    <Text size={T} color={st.cor}>
+                    <Text size={T} color={acabouAqui ? COR_ACABOU : st.cor}>
                       ●{' '}
                     </Text>
                     <Text
                       size={T}
-                      color={st.espera ? COR_ESPERA : x.propria ? DESTAQUE : undefined}
-                      weight={st.espera || x.propria ? 'semibold' : 'regular'}
-                      dimColor={st.parada && !x.propria}
+                      color={st.espera ? COR_ESPERA : fim ? COR_ACABOU : x.propria ? DESTAQUE : undefined}
+                      weight={st.espera || fim || x.propria ? 'semibold' : 'regular'}
+                      dimColor={st.parada && !x.propria && !fim}
                     >
                       {x.remoto ? '📡 ' : ''}
                       {x.nome}
