@@ -1,5 +1,9 @@
 # Mods para o Claude no Mac
 
+> ⚠️ **Só para Mac** (macOS 14 Sonoma ou mais novo, Apple Silicon ou Intel). Não funciona no Windows.
+>
+> **Não precisa conectar nada:** usa os apps Lembretes e Calendário do próprio Mac (só pede permissão na primeira vez). Sem Gmail, sem conta, sem conector.
+
 Dois mods para o Claude Code no Mac (app Claude, aba Code, ou `claude` no terminal).
 
 - **monitor-mac**: na barra acima da caixa de mensagem mostra RAM, swap, SSD livre,
@@ -13,7 +17,7 @@ Dois mods para o Claude Code no Mac (app Claude, aba Code, ou `claude` no termin
   compromisso novo (fica até você clicar ✓ visto). `/anotar ligar pro contador amanhã` cria
   o lembrete direto.
 
-Funcionam juntos ou separados. Precisa de macOS 14 (Sonoma) ou mais novo; Apple Silicon ou Intel.
+Funcionam juntos ou separados.
 
 ## Instalar
 
