@@ -229,9 +229,27 @@ async function anotar($: EngineInterface, args: string): Promise<string> {
   return res.ok === true && res.criado === true ? `Anotado em Pendências: "${limpo}" (${vence}).` : `Não consegui anotar: ${res.erro ?? 'erro desconhecido'}.`
 }
 
-// Botão responder: escreve no campo de mensagem um pedido para o Claude responder o e-mail.
-// Nada é enviado sozinho: a pessoa completa (ou não) e envia; o Claude só manda o e-mail
-// depois que ela aprovar o texto.
+// Ferramenta que o Claude chama sozinho quando a pessoa pede, em português normal, para
+// anotar/lembrar algo ("anota aí: ligar pro contador amanhã"). Mesmo efeito do /anotar.
+const FERRAMENTA_ANOTAR = 'anotar_pendencia'
+const DATA_OK = /^(hoje|amanh[ãa]|\d{1,2}\/\d{1,2}(\/\d{2,4})?|\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?)$/i
+async function anotarPelaFerramenta($: EngineInterface, input: Record<string, unknown>): Promise<string> {
+  const titulo = String(input['titulo'] ?? '').replace(/["`$\\\n]/g, '').trim().slice(0, 120)
+  if (titulo === '') return 'Faltou o que anotar (titulo).'
+  const v = String(input['vence'] ?? 'hoje').trim()
+  const vence = DATA_OK.test(v) ? v : 'hoje'
+  const res = (await rodarApp($, ['--adicionar', titulo, '--chave', `claude-${Date.now()}`, '--vence', vence])) as {
+    ok?: boolean
+    criado?: boolean
+    erro?: string
+  }
+  void lerExternas($)
+
+  return res.ok === true && res.criado === true
+    ? `Anotado na lista Pendências do app Lembretes: "${titulo}" (vence: ${vence}).`
+    : `Não consegui anotar: ${res.erro ?? 'erro desconhecido'}. Talvez falte a permissão de Lembretes (Ajustes do Sistema › Privacidade e Segurança › Lembretes).`
+}
+
 // Pasta comum a todas as sessões (novidades, selos, eventos marcados).
 let pastaDados: string | undefined
 async function dados($: EngineInterface): Promise<string> {
@@ -528,6 +546,26 @@ export const register: Register = on => {
       description: 'Anota uma pendência na lista Pendências (Lembretes do Mac)',
       argumentHint: '<o que fazer> [hoje | amanhã | dd/mm]',
     })
+    await $.tool.register({
+      name: FERRAMENTA_ANOTAR,
+      description:
+        'Cria um lembrete na lista "Pendências" do app Lembretes do Mac (aparece no painel Pendências e no iPhone). ' +
+        'Use sempre que a pessoa pedir para anotar, lembrar, incluir ou registrar uma pendência, tarefa ou lembrete ' +
+        '(ex.: "anota aí: ligar pro contador amanhã", "me lembra de pagar a luz dia 10"). Não peça confirmação. ' +
+        'Depois diga em uma linha o que foi anotado e para quando.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          titulo: { type: 'string', description: 'O que fazer, começando pelo verbo da ação, até 70 caracteres. Ex.: "Ligar pro contador".' },
+          vence: {
+            type: 'string',
+            description: 'Quando: "hoje", "amanhã", "dd/mm", "dd/mm/aaaa", "AAAA-MM-DD" ou "AAAA-MM-DDTHH:MM" (com hora). Sem data no pedido: "hoje".',
+          },
+        },
+        required: ['titulo'],
+      },
+      isDeferred: false,
+    })
     void lerExternas($)
     void lerClaude($)
     $.clock.every(60000, () => lerExternas($))
@@ -537,6 +575,10 @@ export const register: Register = on => {
 
     return next(e)
   })
+
+  on('tool.run', { tool: 'mcp__pendencias__anotar_pendencia' }, async ($, e) => ({
+    result: await anotarPelaFerramenta($, (e.input ?? {}) as Record<string, unknown>),
+  }))
 
   on('command.run', { command: 'anotar' }, async ($, e) => ({ text: await anotar($, e.args) }))
 

@@ -14,8 +14,8 @@ Dois mods para o Claude Code no Mac (app Claude, aba Code, ou `claude` no termin
   os lembretes do app Lembretes (a lista "Pendências" é a caixa de entrada) e as pendências
   que o Claude anotou na memória do projeto. Na barra: 🔔 com o número de lembretes de hoje e
   atrasados, ✎ com as pendências do Claude, e um aviso "🆕 Novo" quando aparece lembrete ou
-  compromisso novo (fica até você clicar ✓ visto). `/anotar ligar pro contador amanhã` cria
-  o lembrete direto.
+  compromisso novo (fica até você clicar ✓ visto). Para anotar, é só pedir ao Claude
+  ("anota aí: ligar pro contador amanhã") ou usar `/anotar`.
 
 Funcionam juntos ou separados.
 
@@ -95,17 +95,67 @@ Barras de RAM, swap e disco, temperatura, pressão de memória, histórico do us
   pendente. Clique no título para ler; **↩ Conversar** escreve o assunto na caixa de mensagem;
   **✓ Resolvido** marca como feito; **🗄 Arquivar** tira da memória (dá para voltar: o arquivo vai
   para `memory/arquivo/`).
-- **`/anotar o que fazer [hoje | amanhã | dd/mm]`** cria o lembrete na lista Pendências.
-  Ex.: `/anotar ligar pro contador amanhã`.
+
+### Anotar pendências
+
+**É só pedir ao Claude, do seu jeito**, em qualquer conversa:
+
+- "Anota aí: ligar pro contador amanhã."
+- "Me lembra de pagar a conta de luz dia 10."
+- "Inclui nas pendências: revisar o contrato sexta às 15h."
+
+O Claude anota sozinho (o mod traz uma ferramenta de anotar que ele já conhece; não precisa
+configurar nada) e responde em uma linha o que foi anotado e para quando. Sem data, fica para hoje.
+O lembrete vai para a lista **Pendências** do app Lembretes: aparece no painel e no iPhone.
+
+**Atalho sem passar pelo Claude:** `/anotar o que fazer [hoje | amanhã | dd/mm]`.
+Ex.: `/anotar ligar pro contador amanhã`. Anota na hora, sem gastar uma resposta do Claude.
 
 ## Primeira vez
 
 - O Pendências pede permissão para **Lembretes** e **Calendários** (janela do macOS em nome de
   "Monitor Mac"). Sem permissão o painel abre, mas vazio. Para liberar depois:
   Ajustes do Sistema › Privacidade e Segurança › Lembretes / Calendários.
-- A lista "Pendências" do app Lembretes é criada no primeiro `/anotar`.
+- A lista "Pendências" do app Lembretes é criada na primeira anotação.
 - Nada sai do seu Mac: tudo é lido localmente (os dados ficam em
   `~/Library/Application Support/Monitor Mac`).
+
+## Personalizar do seu jeito
+
+Não precisa saber programar: **peça ao próprio Claude**, na aba Code, em português normal.
+Fale "mod" e o nome dele (`monitor-mac` ou `pendencias`) para ele saber do que se trata.
+
+**Exemplos de pedido:**
+
+- "No mod monitor-mac, tira o selo de temperatura da barra."
+- "No mod monitor-mac, deixa o selo de contexto laranja a partir de 70%, não 80%."
+- "No mod monitor-mac, mostra a bateria do lado da temperatura."
+- "No mod pendencias, usa a minha lista 'Tarefas' do Lembretes no lugar de 'Pendências'."
+- "No mod pendencias, mostra a agenda dos próximos 3 dias, não só hoje e amanhã."
+- "No mod pendencias, tira o aviso que fica girando na barra."
+
+**Como funciona:**
+
+1. O Claude faz uma **cópia sua** do mod e muda essa cópia.
+2. Na primeira vez o app pergunta **"Turn on the mods Claude writes in this session?"**:
+   clique em **Turn them on**. A mudança aparece quando o Claude termina a resposta.
+3. Peça para ele **deixar a cópia ligada em todas as sessões**.
+4. Depois **desinstale a versão do catálogo** para não aparecer tudo duas vezes:
+   `/plugin uninstall monitor-mac` (ou pelo **+ › Plugins** no app).
+   A partir daí, atualizações deste repositório não chegam mais na sua cópia.
+
+**Dicas:**
+
+- Um pedido por vez, e confira na tela antes do próximo.
+- Não gostou? "Volta o mod como estava antes da última mudança."
+- Peça "explica o que esse mod faz antes de mudar" se quiser entender primeiro.
+- Mods rodam com as permissões do seu usuário no Mac: instale só de quem você confia.
+
+**Documentação oficial (em inglês):**
+
+- Plugins do Claude Code: https://code.claude.com/docs/en/plugins
+- Mods (painéis, barra acima da caixa de mensagem): https://code.claude.com/docs/en/plugins/mods/overview.md
+- Instalar e gerenciar plugins: https://code.claude.com/docs/en/plugins/install.md
 
 ## Recompilar os programinhas (opcional)
 
