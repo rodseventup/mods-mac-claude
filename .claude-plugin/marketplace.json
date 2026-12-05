@@ -1,0 +1,8 @@
+{
+  "name": "mods-mac",
+  "owner": { "name": "mods-mac" },
+  "plugins": [
+    { "name": "monitor-mac", "source": "./monitor-mac", "description": "Barra e painel com RAM, swap, disco, temperatura, apps que mais consomem e as sessões do Claude abertas" },
+    { "name": "pendencias", "source": "./pendencias", "description": "Painel Pendências: agenda e lembretes do Mac, pendências do Claude, aviso de novidades e /anotar" }
+  ]
+}

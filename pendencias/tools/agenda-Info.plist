@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.monitor-mac.agenda</string>
+<key>CFBundleName</key><string>Monitor Mac</string>
+<key>NSRemindersFullAccessUsageDescription</key><string>O painel Monitor mostra seus lembretes pendentes.</string>
+<key>NSRemindersUsageDescription</key><string>O painel Monitor mostra seus lembretes pendentes.</string>
+<key>NSCalendarsFullAccessUsageDescription</key><string>O painel Monitor mostra seus próximos compromissos.</string>
+<key>NSCalendarsUsageDescription</key><string>O painel Monitor mostra seus próximos compromissos.</string>
+</dict></plist>

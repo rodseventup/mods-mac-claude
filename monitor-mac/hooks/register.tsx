@@ -1,0 +1,860 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { Amostra, App, Sessao } from '../types'
+
+// Painel lateral "Monitor": RAM, swap, disco, apps que mais usam memória e as
+// sessões do Claude abertas (marcando as que estão no Remote Control).
+// Tudo sai de comandos do próprio macOS (sysctl, vm_stat, df, ps) e dos
+// arquivos ~/.claude/sessions/<pid>.json que cada sessão do Claude grava.
+
+const PAINEL = 'monitor-mac'
+const TITULO = 'Monitor'
+const INTERVALO_MS = 3000
+const PONTOS_HISTORICO = 60 // 60 × 3 s = últimos 3 minutos
+
+const agora = atom({ plugin: 'monitor-mac', key: 'agora' } as const, null, {
+  shape: 'amostra-7',
+})
+const inicio = atom({ plugin: 'monitor-mac', key: 'inicio' } as const, null, {
+  shape: 'amostra-7',
+})
+const historico = atom({ plugin: 'monitor-mac', key: 'historico' } as const, [], {
+  shape: 'historico-1',
+})
+// Selos 📝/🔔 do painel Pendências (ele grava o arquivo; aqui só desenhamos, na linha de cima)
+const pendSelos = atom({ plugin: 'monitor-mac', key: 'pendSelos' } as const, [], { shape: 'pendselos-3' })
+async function lerPendSelos($: EngineInterface): Promise<void> {
+  try {
+    const info = await $.session.info()
+    // Um arquivo por projeto: sessões abertas em outras pastas (outra memória) não pisam no número.
+    const pastaSessao = info.transcriptPath.slice(0, info.transcriptPath.lastIndexOf('/'))
+    const projeto = pastaSessao.slice(pastaSessao.lastIndexOf('/') + 1)
+    const arq = `${info.transcriptPath.split('/.claude/')[0] ?? ''}/Library/Application Support/Monitor Mac/pendencias-selos-${projeto}.json`
+    type S = { id?: string; texto?: string; icone?: string; cor?: string; alt?: string; novo?: boolean }
+    const j = JSON.parse(String(await $.fs.read(arq))) as { em?: number; selos?: S[] }
+    const velho = Date.now() - (j.em ?? 0) > 10 * 60000 // painel Pendências parado: não mostra número velho
+    const lista = velho
+      ? []
+      : (j.selos ?? []).map(x => ({ id: String(x.id ?? ''), texto: String(x.texto ?? ''), icone: String(x.icone ?? ''), cor: String(x.cor ?? '#6c7a89'), alt: String(x.alt ?? ''), novo: x.novo === true }))
+    await update($, pendSelos, () => lista)
+  } catch {
+    await update($, pendSelos, () => [])
+  }
+}
+const erro = atom({ plugin: 'monitor-mac', key: 'erro' } as const, null, {
+  shape: 'erro-1',
+})
+
+const SCRIPT = [
+  'echo @@MEM; sysctl -n hw.memsize kern.memorystatus_vm_pressure_level; vm_stat',
+  'echo @@SWAP; sysctl -n vm.swapusage',
+  'echo @@DISK; df -k /System/Volumes/Data 2>/dev/null | tail -1 || df -k / | tail -1',
+  'echo @@PS; ps -axo pid=,ppid=,rss=,comm=',
+  'echo @@SELF; echo $PPID',
+  'echo @@TEMP; "$TEMP_BIN" 2>/dev/null',
+  'echo @@CMPRS; [ "$CMPRS" = 1 ] && top -l 1 -o cmprs -n 80 -stats pid,cmprs 2>/dev/null | tail -n +2',
+  'echo @@SESS; for f in "$HOME"/.claude/sessions/*.json; do [ -f "$f" ] && cat "$f" && echo; done',
+].join('\n')
+
+type Proc = { pid: number; ppid: number; rss: number; comm: string }
+
+function secoes(texto: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {}
+  let atual = ''
+  for (const linha of texto.split('\n')) {
+    if (linha.startsWith('@@')) {
+      atual = linha.slice(2).trim()
+      out[atual] = []
+    } else if (atual !== '' && linha.trim() !== '') {
+      out[atual]!.push(linha)
+    }
+  }
+
+  return out
+}
+
+function nomeDoApp(comm: string): string {
+  const app = comm.match(/\/([^/]+?)\.app(\/|$)/)
+  if (app) {
+    const nome = app[1]!
+
+    return nome === 'claude' ? 'Claude Code (sessões)' : nome
+  }
+  const partes = comm.split('/')
+
+  return partes[partes.length - 1] || comm
+}
+
+// Temperatura: o binário bin/temperatura (fonte em tools/temperatura.swift) lê os
+// sensores do chip sem senha e imprime uma linha JSON.
+function lerTemp(linhas: string[]): Amostra['temp'] {
+  try {
+    const j = JSON.parse(linhas[0] ?? '') as { cpu?: number | null; estado?: string }
+
+    return { cpu: typeof j.cpu === 'number' ? j.cpu : null, estado: String(j.estado ?? 'nominal') }
+  } catch {
+    return null
+  }
+}
+
+function analisar(texto: string, propriaId: string): Amostra {
+  const s = secoes(texto)
+
+  // Memória
+  const mem = s['MEM'] ?? []
+  const ramTotal = Number(mem[0] ?? 0)
+  const pressao = Number(mem[1] ?? 1)
+  const pagina = Number(mem.join('\n').match(/page size of (\d+) bytes/)?.[1] ?? 16384)
+  const vm: Record<string, number> = {}
+  for (const linha of mem.slice(2)) {
+    const m = linha.match(/^"?([^":]+)"?:\s+(\d+)\.?$/)
+    if (m) vm[m[1]!.trim()] = Number(m[2])
+  }
+  const pg = (k: string) => (vm[k] ?? 0) * pagina
+  const ramApps = Math.max(0, pg('Anonymous pages') - pg('Pages purgeable'))
+  const ramFixa = pg('Pages wired down')
+  const ramComprimida = pg('Pages occupied by compressor')
+  const ramCache = pg('File-backed pages') + pg('Pages purgeable')
+  const ramUsada = Math.min(ramTotal, ramApps + ramFixa + ramComprimida)
+
+  // Swap
+  const unidade = (n: string, u: string) => Number(n) * (u === 'G' ? 2 ** 30 : u === 'K' ? 2 ** 10 : 2 ** 20)
+  const sw = (s['SWAP'] ?? []).join(' ')
+  const t = sw.match(/total = ([\d.]+)([KMG])/)
+  const u = sw.match(/used = ([\d.]+)([KMG])/)
+  const swapTotal = t ? unidade(t[1]!, t[2]!) : 0
+  const swapUsado = u ? unidade(u[1]!, u[2]!) : 0
+
+  // Disco (volume de dados do Macintosh HD)
+  const df = (s['DISK'] ?? [])[0]?.trim().split(/\s+/) ?? []
+  const discoTotal = Number(df[1] ?? 0) * 1024
+  const discoLivre = Number(df[3] ?? 0) * 1024
+
+  // Processos
+  const procs = new Map<number, Proc>()
+  const filhos = new Map<number, number[]>()
+  for (const linha of s['PS'] ?? []) {
+    const m = linha.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/)
+    if (!m) continue
+    const p: Proc = { pid: Number(m[1]), ppid: Number(m[2]), rss: Number(m[3]) * 1024, comm: m[4]! }
+    procs.set(p.pid, p)
+    const lista = filhos.get(p.ppid) ?? []
+    lista.push(p.pid)
+    filhos.set(p.ppid, lista)
+  }
+  const somaArvore = (raiz: number): number => {
+    let total = 0
+    const pilha = [raiz]
+    const visto = new Set<number>()
+    while (pilha.length > 0) {
+      const pid = pilha.pop()!
+      if (visto.has(pid)) continue
+      visto.add(pid)
+      total += procs.get(pid)?.rss ?? 0
+      for (const f of filhos.get(pid) ?? []) pilha.push(f)
+    }
+
+    return total
+  }
+
+  // Memória comprimida + swap por processo (o macOS não separa os dois por app).
+  const linhasCmprs = s['CMPRS'] ?? []
+  const cmprsPid = new Map<number, number>()
+  const mult: Record<string, number> = { B: 1, K: 2 ** 10, M: 2 ** 20, G: 2 ** 30 }
+  for (const linha of linhasCmprs) {
+    const m = linha.trim().match(/^(\d+)\s+([\d.]+)([BKMG])/)
+    if (m) cmprsPid.set(Number(m[1]), Number(m[2]) * (mult[m[3]!] ?? 1))
+  }
+
+  const porApp = new Map<string, App>()
+  for (const p of procs.values()) {
+    const nome = nomeDoApp(p.comm)
+    const a = porApp.get(nome) ?? { nome, ramBytes: 0, processos: 0, comprimido: 0 }
+    a.ramBytes += p.rss
+    a.processos += 1
+    a.comprimido += cmprsPid.get(p.pid) ?? 0
+    porApp.set(nome, a)
+  }
+  if (linhasCmprs.length > 0) {
+    cacheComprimido = new Map([...porApp.values()].map(x => [x.nome, x.comprimido]))
+  } else {
+    for (const x of porApp.values()) x.comprimido = cacheComprimido.get(x.nome) ?? 0
+  }
+  const apps = [...porApp.values()].sort((a, b) => b.ramBytes - a.ramBytes).slice(0, 6)
+  const appsSwap = [...porApp.values()].filter(x => x.comprimido > 0).sort((a, b) => b.comprimido - a.comprimido).slice(0, 5)
+
+  const appClaude = [...procs.values()].find(p => p.comm === '/Applications/Claude.app/Contents/MacOS/Claude')
+  const claudeApp = appClaude ? somaArvore(appClaude.pid) : 0
+
+  // Sessões do Claude (uma linha JSON por arquivo)
+  const propriaPid = Number((s['SELF'] ?? [])[0] ?? 0)
+  const sessoes: Sessao[] = []
+  for (const linha of s['SESS'] ?? []) {
+    try {
+      const j = JSON.parse(linha) as Record<string, unknown>
+      const pid = Number(j['pid'])
+      if (!procs.has(pid)) continue // arquivo velho de sessão que já fechou
+      const cwd = String(j['cwd'] ?? '')
+      const entrada = String(j['entrypoint'] ?? '')
+      sessoes.push({
+        pid,
+        id: String(j['hostSessionId'] ?? ''),
+        propria: pid === propriaPid || (propriaId !== '' && String(j['sessionId'] ?? '') === propriaId),
+        nome: String(j['name'] ?? '') || 'Sem nome',
+        pasta: cwd.includes('/scratch-workspaces/') ? 'rascunho' : cwd.split('/').pop() || cwd,
+        status: String(j['status'] ?? ''),
+        origem: entrada === 'claude-desktop' ? 'App' : entrada === 'cli' ? 'Terminal' : entrada || '?',
+        remoto: j['bridgeSessionId'] != null && j['bridgeSessionId'] !== '',
+        ramBytes: somaArvore(pid),
+      })
+    } catch {
+      // linha que não é JSON: ignora
+    }
+  }
+  sessoes.sort((a, b) => Number(b.remoto) - Number(a.remoto) || b.ramBytes - a.ramBytes)
+
+  return {
+    em: Date.now(),
+    ramTotal,
+    ramUsada,
+    ramApps,
+    ramFixa,
+    ramComprimida,
+    ramCache,
+    pressao,
+    swapTotal,
+    swapUsado,
+    discoTotal,
+    discoLivre,
+    claudeApp,
+    custoMs: 0,
+    temp: lerTemp(s['TEMP'] ?? []),
+    contexto: null,
+    apps,
+    appsSwap,
+    sessoes,
+  }
+}
+
+let medindo = false
+
+// Clique no selo de contexto: compacta a conversa desta sessão (o mesmo que /compact).
+async function compactar($: EngineInterface): Promise<void> {
+  // Compactar resume a conversa e não tem volta: pede confirmação antes.
+  let escolha = ''
+  try {
+    escolha = await $.ui.ask('Compactar a conversa desta sessão agora? O resumo não pode ser desfeito.', ['Compactar', 'Cancelar'])
+  } catch {
+    return // fechou a pergunta: não compacta
+  }
+  if (escolha !== 'Compactar') return
+  try {
+    $.ui.toast('Compactando a conversa…')
+    const { skip } = await $.session.compact({})
+    if (skip) $.ui.toast('A compactação foi recusada.')
+    await medir($)
+  } catch {
+    $.ui.toast('Não dá para compactar enquanto o Claude está trabalhando: tente quando ele terminar.')
+  }
+}
+// Ler a memória comprimida por app custa ~0,5 s: só com swap em uso e a cada 5 leituras (15 s).
+let leituras = 0
+let comSwap = false
+let cacheComprimido = new Map<string, number>()
+
+// Contexto usado DESTA sessão (o mesmo número da linha de status); a chamada simples não custa nada.
+async function lerContexto($: EngineInterface): Promise<Amostra['contexto']> {
+  try {
+    const { context } = await $.session.usage()
+
+    return { pct: typeof context.percent === 'number' ? context.percent : null, tokens: context.tokens ?? null, janela: context.window }
+  } catch {
+    return null
+  }
+}
+let propriaId: string | undefined
+
+// Id desta sessão (o nome do arquivo da conversa), para nunca oferecer "liberar" nela.
+async function idProprio($: EngineInterface): Promise<string> {
+  if (propriaId === undefined) {
+    const info = await $.session.info()
+    propriaId = (info.transcriptPath.split('/').pop() ?? '').replace(/\.jsonl$/, '')
+  }
+
+  return propriaId
+}
+
+async function medir($: EngineInterface): Promise<void> {
+  if (medindo) return
+  medindo = true
+  try {
+    const comeco = Date.now()
+    const r = await $.process.run(['/bin/sh', '-c', SCRIPT], {
+      timeoutMs: 15000,
+      env: { TEMP_BIN: `${$.plugin.root}/bin/temperatura`, CMPRS: comSwap && leituras % 5 === 0 ? '1' : '0' },
+    })
+    leituras += 1
+    const a = { ...analisar(r.stdout, await idProprio($)), custoMs: Date.now() - comeco, contexto: await lerContexto($) }
+    comSwap = a.swapUsado >= 50 * 2 ** 20
+    await update($, agora, () => a)
+    await update($, inicio, atual => atual ?? a)
+    await update($, historico, lista => [...lista, a.ramTotal > 0 ? (a.ramUsada / a.ramTotal) * 100 : 0].slice(-PONTOS_HISTORICO))
+    await update($, erro, () => null)
+  } catch (falha) {
+    await update($, erro, () => String(falha instanceof Error ? falha.message : falha))
+  } finally {
+    medindo = false
+  }
+}
+
+// Encerra o processo de uma sessão PARADA (não arquiva: a conversa fica e o app
+// retoma quando a sessão é aberta de novo). Confere o status na hora do clique.
+async function liberar($: EngineInterface, pid: number): Promise<void> {
+  if (!Number.isInteger(pid) || pid <= 1) return
+  const arq = `"$HOME/.claude/sessions/${pid}.json"`
+  await $.process.run(['/bin/sh', '-c', `grep -q '"status":"idle"' ${arq} && kill -TERM ${pid}`])
+  await $.clock.sleep(2500)
+  await medir($)
+}
+
+// ---------- formatação ----------
+
+const virgula = (n: number, casas = 1) => n.toFixed(casas).replace('.', ',')
+const gb = (bytes: number) => virgula(bytes / 2 ** 30) // RAM: como o Monitor de Atividade
+const gbDisco = (bytes: number) => virgula(bytes / 1e9, 0) // disco: como o Finder
+const ram = (bytes: number) => (bytes >= 2 ** 30 ? `${gb(bytes)} GB` : `${Math.round(bytes / 2 ** 20)} MB`)
+const pct = (parte: number, total: number) => (total > 0 ? Math.round((parte / total) * 100) : 0)
+const hora = (ms: number, segundos = true) => {
+  const d = new Date(ms)
+  const p = (n: number) => String(n).padStart(2, '0')
+
+  return `${p(d.getHours())}:${p(d.getMinutes())}${segundos ? `:${p(d.getSeconds())}` : ''}`
+}
+const delta = (bytes: number, disco = false) => {
+  const limite = disco ? 0.1e9 : 50 * 2 ** 20
+  if (Math.abs(bytes) < limite) return '='
+  const txt = disco ? `${gbDisco(Math.abs(bytes))} GB` : ram(Math.abs(bytes))
+
+  return `${bytes > 0 ? '+' : '−'}${txt}`
+}
+
+// Cores fixas: o Svg é desenhado como imagem e não lê o tema.
+// Uma escala só para tudo: a cor diz o RISCO (0 = tranquilo, 1 = crítico),
+// indo aos poucos de verde → amarelo → laranja → vermelho.
+const corRisco = (r: number) => {
+  const x = Math.min(1, Math.max(0, r))
+
+  return `hsl(${Math.round(120 * (1 - x))}, 62%, 52%)`
+}
+// Sessões: laranja forte = esperando você (pergunta, permissão); azul = trabalhando; cinza = parada.
+const COR_ESPERA = '#ff9f0a'
+// Cor do Claude (card das sessões), igual ao card "Pendências Claude"
+const COR_CLAUDE = '#d97757'
+const tinta = (hex: string, a: number) => {
+  const n = parseInt(hex.slice(1), 16)
+
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`
+}
+const clarear = (hex: string, f: number) => {
+  const n = parseInt(hex.slice(1), 16)
+  const mix = (c: number) => Math.round(c + (255 - c) * f)
+
+  return `#${[(n >> 16) & 255, (n >> 8) & 255, n & 255].map(c => mix(c).toString(16).padStart(2, '0')).join('')}`
+}
+// Azul da sessão atual em desenho (o Svg não lê o tema).
+const AZUL_SESSAO = '#5b8def'
+// Tamanho da janela de contexto: 400K, 1KK (1 milhão), 2KK…
+const tamanhoJanela = (tokens: number) =>
+  tokens >= 1e6 ? `${virgula(tokens / 1e6, tokens % 1e6 === 0 ? 0 : 1)}KK` : `${Math.round(tokens / 1000)}K`
+// Cor que some (o app aceita rgba(); a palavra 'transparent' ele ignora).
+const INVISIVEL = 'rgba(0,0,0,0)'
+const estado = (status: string) => {
+  const s = status.toLowerCase()
+  const espera = s.includes('wait') || s.includes('input') || s.includes('permission') || s.includes('ask')
+  const ocupada = !espera && (s === 'busy' || s.includes('run') || s.includes('work'))
+
+  return { espera, parada: !espera && !ocupada, cor: espera ? COR_ESPERA : ocupada ? 'suggestion' : '#8a8a8a' }
+}
+const DESTAQUE = 'suggestion' // cor dos números: só a barra mostra o risco
+const rampa = (v: number, de: number, ate: number) => (v <= de ? 0 : v >= ate ? 1 : (v - de) / (ate - de))
+// Onde cada medida começa a ser risco e onde vira crítica:
+const riscoRam = (pctRam: number, pressao: number) => Math.max(rampa(pctRam, 60, 95), pressao >= 4 ? 1 : pressao >= 2 ? 0.6 : 0)
+// Chip: tranquilo até 65 °C, crítico perto de 100 °C; o aviso térmico do macOS eleva o risco.
+const riscoTemp = (c: number, estado: string) =>
+  Math.max(rampa(c, 65, 100), estado === 'critical' ? 1 : estado === 'serious' ? 0.8 : estado === 'fair' ? 0.5 : 0)
+const estadoTemp = (e: string) => (e === 'critical' ? 'crítico' : e === 'serious' ? 'quente' : e === 'fair' ? 'aquecendo' : '')
+const riscoDisco = (pctDisco: number) => rampa(pctDisco, 70, 95)
+const riscoSwap = (bytes: number) => rampa(bytes / 2 ** 30, 0, 4)
+const palavraRisco = (r: number) => (r >= 0.85 ? 'crítico' : r >= 0.5 ? 'atenção' : r > 0 ? 'ok' : 'tranquilo')
+const pressaoTexto = (n: number) =>
+  n >= 4 ? { txt: 'crítica', cor: 'error' } : n >= 2 ? { txt: 'atenção', cor: 'warning' } : { txt: 'normal', cor: 'success' }
+
+const BARRA_W = 2000
+const BARRA_H = 4
+
+const SELO_W = 30
+const SELO_H = 15
+// Seminegrito (600): ~5% mais estreito que o negrito, e a faixa cabe numa linha só.
+const LETRA_W = 5.9
+const larguraSelo = (texto: string) => Math.max(SELO_W, Math.round(texto.length * LETRA_W + 10))
+
+function seloSvg(texto: string, cor: string, w = SELO_W): string {
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${SELO_H}" width="${w}" height="${SELO_H}">` +
+    `<rect x="0" y="0" width="${w}" height="${SELO_H}" rx="4" fill="${cor}"/>` +
+    `<text x="${w / 2}" y="${SELO_H / 2 + 3.6}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10" font-weight="600" fill="#ffffff">${texto}</text>` +
+    `</svg>`
+  )
+}
+
+// Selo com ícone desenhado (branco) + número: lápis = pendências do Claude, sino = lembretes
+const ICONE_SELO: Record<string, string> = {
+  lapis:
+    '<path d="M4.5 12 L5 9.8 L10.6 4.2 L12.3 5.9 L6.7 11.5 Z" fill="none" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/>' +
+    '<path d="M9.6 5.2 L11.3 6.9" stroke="#fff" stroke-width="1.3"/>',
+  sino:
+    '<path d="M5 10.6 H12 L11 9.3 V7 A2.5 2.5 0 0 0 6 7 V9.3 Z" fill="#fff"/>' +
+    '<circle cx="8.5" cy="11.9" r="1" fill="#fff"/><rect x="8" y="3" width="1" height="1.6" rx="0.5" fill="#fff"/>',
+}
+const larguraSeloIcone = (numero: string) => Math.round(17 + numero.length * LETRA_W + 5)
+// novo = ponto laranja no canto: chegou algo que ele ainda não viu (some ao abrir o painel ou dar ✓).
+function seloIconeSvg(icone: string, numero: string, cor: string, novo = false): string {
+  const w = larguraSeloIcone(numero)
+
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${SELO_H}" width="${w}" height="${SELO_H}">` +
+    `<rect x="0" y="0" width="${w}" height="${SELO_H}" rx="4" fill="${cor}"/>` +
+    `<g transform="translate(0 -0.5)">${ICONE_SELO[icone] ?? ''}</g>` +
+    (novo ? `<circle cx="${w - 3.5}" cy="3.5" r="2.6" fill="#ff9f0a" stroke="#ffffff" stroke-width="0.8"/>` : '') +
+    `<text x="${17 + (numero.length * LETRA_W) / 2}" y="${SELO_H / 2 + 3.6}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10" font-weight="600" fill="#ffffff">${numero}</text>` +
+    `</svg>`
+  )
+}
+
+function barraSvg(valor: number, cor: string): string {
+  const v = Math.min(100, Math.max(0, valor))
+
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${BARRA_W} ${BARRA_H}" width="${BARRA_W}" height="${BARRA_H}" preserveAspectRatio="none">` +
+    `<rect x="0" y="0" width="${BARRA_W}" height="${BARRA_H}" fill="#888" fill-opacity="0.25"/>` +
+    `<rect x="0" y="0" width="${(v / 100) * BARRA_W}" height="${BARRA_H}" fill="${cor}"/>` +
+    `</svg>`
+  )
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    await $.command.register({ name: 'monitor', description: 'Abre o painel Monitor (RAM, swap, disco, sessões)' })
+    void medir($)
+    $.clock.every(INTERVALO_MS, () => medir($))
+    void lerPendSelos($)
+    $.clock.every(5000, () => lerPendSelos($))
+    void $.ui.open({ id: PAINEL, title: TITULO })
+
+    return next(e)
+  })
+
+  on('command.run', { command: 'monitor' }, async $ => {
+    void medir($)
+    const aberto = await $.ui.open({ id: PAINEL, title: TITULO, focus: true })
+
+    return { text: aberto.isPlaced ? 'Painel Monitor aberto.' : 'Esta tela não mostra painéis laterais.' }
+  })
+
+  // Faixa acima do campo de digitar: selos (temperatura, RAM, disco) na cor do
+  // risco e as sessões do Claude como atalhos — clique troca de sessão.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.props.hasSurvey) return next(e)
+    const a = await read($, agora)
+    if (a === null) return next(e)
+    const elementos = $.ui.resolve(e)
+    const { Box, Text, Button } = elementos
+    const Svg = 'Svg' in elementos ? elementos.Svg : undefined
+    const ramPct = pct(a.ramUsada, a.ramTotal)
+    const discoPct = pct(a.discoTotal - a.discoLivre, a.discoTotal)
+    const temp = a.temp !== null && a.temp.cpu !== null ? { cpu: a.temp.cpu, estado: a.temp.estado } : null
+
+    const selos: { id: string; texto: string; risco: number; w: number; alt: string; cor?: string; acao: () => unknown }[] = []
+    const abrirPainel = () => $.ui.open({ id: PAINEL, title: TITULO, focus: true })
+    // Primeiro selo: contexto usado desta sessão, sempre no azul da sessão.
+    if (a.contexto !== null && a.contexto.pct !== null) {
+      const pctCtx = Math.round(a.contexto.pct)
+      const tCtx = `${tamanhoJanela(a.contexto.janela)} ${pctCtx}%`
+      selos.push({
+        id: 'ctx',
+        acao: () => compactar($),
+        texto: tCtx,
+        risco: 0,
+        w: larguraSelo(tCtx),
+        alt: `Contexto usado desta sessão: ${pctCtx}%`,
+        cor: pctCtx >= 80 ? COR_ESPERA : AZUL_SESSAO, // laranja: perto de o Claude resumir a conversa
+      })
+    }
+    if (temp !== null) {
+      selos.push({
+        id: 'temp',
+        acao: abrirPainel,
+        texto: `${Math.round(temp.cpu)}°`,
+        risco: riscoTemp(temp.cpu, temp.estado),
+        w: SELO_W,
+        alt: `Temperatura ${Math.round(temp.cpu)} graus`,
+      })
+    }
+    const tRam = `RAM ${gb(a.ramUsada)} GB`
+    const tDisco = `SSD ${gbDisco(a.discoLivre)} GB`
+    selos.push({ id: 'ram', acao: abrirPainel, texto: tRam, risco: riscoRam(ramPct, a.pressao), w: larguraSelo(tRam), alt: `RAM em uso ${gb(a.ramUsada)} GB` })
+    // Swap só aparece quando o Mac está usando (o macOS cria e cresce o swap sozinho, por isso GB e não %).
+    if (a.swapUsado >= 50 * 2 ** 20) {
+      const tSwp = `SWP ${gb(a.swapUsado)} GB`
+      selos.push({ id: 'swp', acao: abrirPainel, texto: tSwp, risco: riscoSwap(a.swapUsado), w: larguraSelo(tSwp), alt: `Swap em uso ${gb(a.swapUsado)} GB` })
+    }
+    selos.push({ id: 'ssd', acao: abrirPainel, texto: tDisco, risco: riscoDisco(discoPct), w: larguraSelo(tDisco), alt: `SSD livre ${gbDisco(a.discoLivre)} GB` })
+    // Pendências do Claude (das memórias): roxo, para não confundir com risco.
+    // Ordem: a sessão atual sempre primeiro; as outras na ordem em que foram abertas
+    // (fixa, para nada trocar de lugar embaixo do mouse).
+    const pend = await read($, pendSelos)
+    const outras = [...a.sessoes].sort((x, y) => Number(y.propria) - Number(x.propria) || x.pid - y.pid)
+
+    return (
+      <Box flexDirection="column" rowGap="xs">
+        {/* Linha 1: selos (por assunto; hoje só o Mac) */}
+        <Box flexDirection="row" alignItems="center" flexWrap="wrap" columnGap="xs" rowGap="xs">
+          {selos.map(s =>
+            Svg !== undefined ? (
+              // O selo é desenho (não clica); um botão invisível por cima recebe o clique.
+              <Box key={`selo-${s.id}`} position="relative">
+                <Svg source={seloSvg(s.texto, s.cor ?? corRisco(s.risco), s.w)} alt={s.alt} width={s.w} height={SELO_H} />
+                <Box position="absolute" top={0} left={0}>
+                  <Button key={`btn-${s.id}`} plain hover={{ scope: `selo-${s.id}` }} onPress={() => s.acao()}>
+                    <Text size="caption" weight="bold" color={INVISIVEL}>
+                      {s.texto}
+                    </Text>
+                  </Button>
+                </Box>
+              </Box>
+            ) : (
+              <Text key={`selo-${s.id}`} color={s.cor ?? corRisco(s.risco)}>
+                {s.texto}
+              </Text>
+            ),
+          )}
+          {/* Pendências: 📝 do Claude e 🔔 lembretes — clique abre o painel Pendências */}
+          {pend.length > 0 && (
+            <Box key="pendencias" flexDirection="row" alignItems="center" columnGap="xs">
+              <Text dimColor>│</Text>
+              {pend.map(s =>
+                Svg !== undefined ? (
+                  <Box key={`selo-p-${s.id}`} position="relative">
+                    <Svg source={seloIconeSvg(s.icone, s.texto, s.cor, s.novo)} alt={s.alt} width={larguraSeloIcone(s.texto)} height={SELO_H} />
+                    <Box position="absolute" top={0} left={0}>
+                      <Button key={`btn-p-${s.id}`} plain hover={{ scope: `selo-p-${s.id}` }} onPress={() => $.command.run({ command: 'pendencias' } as never)}>
+                        <Text size="caption" weight="bold" color={INVISIVEL}>
+                          {s.texto}
+                        </Text>
+                      </Button>
+                    </Box>
+                  </Box>
+                ) : (
+                  <Text key={`selo-p-${s.id}`} color={s.cor}>
+                    {s.icone === 'lapis' ? '✎' : '🔔'} {s.texto}{s.novo ? ' •' : ''}
+                  </Text>
+                ),
+              )}
+            </Box>
+          )}
+        </Box>
+        {/* Linha 2: sessões abertas, juntinhas e alinhadas à esquerda:
+            "● Nome – 1,2 GB ✕". Tudo sempre visível (sem mouse por cima). */}
+        {outras.length > 0 && (
+          <Box flexDirection="row" alignItems="center" flexWrap="wrap" columnGap="sm" rowGap="xs">
+            {outras.map(x => {
+              const st = estado(x.status)
+              const irParaSessao = async () => {
+                if (x.id !== '' && !x.propria) await $.process.run(['open', `claude://code/continue?session=${x.id}`])
+              }
+
+              return (
+                <Box key={`chip-${x.pid}`} flexDirection="row" alignItems="center" gap={0} flexShrink={1} minWidth={0}>
+                  {/* Uma frase só, num botão só: "● 📡 Nome – 1,4 GB". Corta com … só
+                      quando a sessão não cabe sozinha na linha. */}
+                  <Box key={`nome-${x.pid}`} flexShrink={1} minWidth={0}>
+                    <Button key={`faixa-${x.pid}`} plain onPress={irParaSessao}>
+                      <Text size="caption" wrap="truncate-end">
+                        <Text color={st.cor}>●{' '}</Text>
+                        <Text
+                          color={st.espera ? COR_ESPERA : x.propria ? DESTAQUE : undefined}
+                          weight={st.espera || x.propria ? 'semibold' : 'regular'}
+                          dimColor={st.parada && !x.propria}
+                        >
+                          {x.remoto ? '📡 ' : ''}
+                          {x.nome}
+                        </Text>
+                        <Text tabular dimColor>{` – ${gb(x.ramBytes)} GB`}</Text>
+                      </Text>
+                    </Button>
+                  </Box>
+                  {/* ✕ colado: só em sessão parada e nunca nesta (fechar a ativa derrubaria o trabalho) */}
+                  {st.parada && !x.propria && (
+                    <Button key={`faixa-x-${x.pid}`} plain onPress={() => liberar($, x.pid)}>
+                      <Text size="caption" dimColor>
+                        {' ✕'}
+                      </Text>
+                    </Button>
+                  )}
+                </Box>
+              )
+            })}
+          </Box>
+        )}
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PAINEL }, async ($, e) => {
+    const elementos = $.ui.resolve(e)
+    const { Box, Text, Button } = elementos
+    const Svg = 'Svg' in elementos ? elementos.Svg : undefined
+
+    const a = await read($, agora)
+    const base = await read($, inicio)
+    const falha = await read($, erro)
+
+    // Tudo em fonte pequena (caption): quem usa zoom alto ganha espaço por linha.
+    const T = 'caption' as const
+
+    // Linha: rótulo à esquerda (corta com …), valor à direita (nunca quebra).
+    const Linha = (p: { rotulo: string; valor: string; cor?: string; forte?: boolean; dim?: boolean; ponto?: string }) => (
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="xs">
+        <Box flexShrink={1} minWidth={0}>
+          <Text size={T} weight={p.forte ? 'semibold' : 'regular'} dimColor={p.dim} wrap="truncate-end">
+            {p.ponto !== undefined && <Text color={p.ponto}>● </Text>}
+            {p.rotulo}
+          </Text>
+        </Box>
+        <Box flexShrink={0}>
+          <Text size={T} tabular color={p.cor} dimColor={p.dim} weight={p.forte ? 'semibold' : 'regular'}>
+            {p.valor}
+          </Text>
+        </Box>
+      </Box>
+    )
+
+    // Barra fina (4 px) no app; em texto onde não há Svg.
+    const Barra = (p: { valor: number; risco: number; rotulo: string }) =>
+      Svg !== undefined ? (
+        <Svg source={barraSvg(p.valor, corRisco(p.risco))} alt={`${p.rotulo}: ${p.valor}%, ${palavraRisco(p.risco)}`} height={BARRA_H} />
+      ) : (
+        <Text color={corRisco(p.risco)}>
+          {'█'.repeat(Math.round(p.valor / 5))}
+          <Text dimColor>{'░'.repeat(20 - Math.round(p.valor / 5))}</Text>
+        </Text>
+      )
+
+    // Card: fundo cinza um pouco diferente, cantos arredondados, sem margem lateral.
+    // cor: card colorido (fundo forte, borda clara, título branco) — hoje só o do Claude
+    const Card = (p: { titulo: string; extra?: string; corExtra?: string; selo?: unknown; direita?: unknown; cor?: string; children?: unknown }) => (
+      <Box
+        flexDirection="column"
+        gap={0}
+        marginTop="sm"
+        paddingX="sm"
+        paddingY="xs"
+        borderStyle="round"
+        borderColor={p.cor !== undefined ? clarear(p.cor, 0.5) : 'rgba(128,128,128,0.22)'}
+        backgroundColor={p.cor !== undefined ? tinta(p.cor, 0.72) : 'rgba(128,128,128,0.10)'}
+      >
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="xs">
+          <Box flexDirection="row" alignItems="center" gap="xs">
+            <Text size={T} weight="bold" dimColor={p.cor === undefined} color={p.cor !== undefined ? '#ffffff' : undefined}>
+              {p.titulo.toUpperCase()}
+            </Text>
+            {p.selo as never}
+          </Box>
+          {p.direita as never}
+          {p.extra !== undefined && (
+            <Text
+              size={T}
+              dimColor={p.corExtra === undefined}
+              color={p.corExtra}
+              weight={p.corExtra !== undefined ? 'semibold' : 'regular'}
+            >
+              {p.extra}
+            </Text>
+          )}
+        </Box>
+        {p.children as never}
+      </Box>
+    )
+
+    if (a === null) {
+      return (
+        <Box flexDirection="column" gap="sm">
+          <Text dimColor size={T}>
+            {falha ?? 'Medindo…'}
+          </Text>
+          <Button key="medir" label="Medir agora" onPress={() => medir($)} />
+        </Box>
+      )
+    }
+
+    const ramPct = pct(a.ramUsada, a.ramTotal)
+    const discoPct = pct(a.discoTotal - a.discoLivre, a.discoTotal)
+    const swapPct = pct(a.swapUsado, a.swapTotal)
+    const pr = pressaoTexto(a.pressao)
+    const rRam = riscoRam(ramPct, a.pressao)
+    const rDisco = riscoDisco(discoPct)
+    const rSwap = riscoSwap(a.swapUsado)
+    const remotas = a.sessoes.filter(x => x.remoto).length
+    const esperando = a.sessoes.filter(x => estado(x.status).espera).length
+
+    return (
+      <Box flexDirection="column">
+        <Text dimColor size={T} wrap="truncate-end">
+          Ao vivo {hora(a.em)}
+          {falha !== null ? ` · erro: ${falha}` : ''}
+        </Text>
+
+        {/* Sistema */}
+        <Card
+          titulo="Mac"
+          selo={
+            a.temp !== null && a.temp.cpu !== null && Svg !== undefined ? (
+              <Svg
+                source={seloSvg(`${Math.round(a.temp.cpu)}°`, corRisco(riscoTemp(a.temp.cpu, a.temp.estado)))}
+                alt={`Temperatura do chip: ${Math.round(a.temp.cpu)} graus`}
+                width={SELO_W}
+                height={SELO_H}
+              />
+            ) : undefined
+          }
+          direita={
+            base !== null ? (
+              <Box flexDirection="row" alignItems="center" gap="xs">
+                <Text size={T} dimColor tabular>
+                  {hora(base.em, false)}
+                </Text>
+                <Button
+                  key="zerar"
+                  label="zerar"
+                  plain
+                  dimColor
+                  onPress={async () => {
+                    const atual = await read($, agora)
+                    await update($, inicio, () => atual)
+                  }}
+                />
+              </Box>
+            ) : undefined
+          }
+        >
+          <Linha rotulo="RAM" valor={`${gb(a.ramUsada)} GB`} cor={DESTAQUE} forte />
+          <Barra valor={ramPct} risco={rRam} rotulo="RAM em uso" />
+          <Text size={T} dimColor wrap="truncate-end">
+            pressão <Text color={pr.cor}>{pr.txt}</Text>
+            {a.temp !== null && estadoTemp(a.temp.estado) !== '' ? ` · chip ${estadoTemp(a.temp.estado)}` : ''}
+          </Text>
+          <Linha
+            rotulo="Swap"
+            valor={a.swapTotal > 0 ? ram(a.swapUsado) : 'nenhum'}
+            cor={a.swapTotal > 0 ? DESTAQUE : undefined}
+            dim={a.swapTotal === 0}
+            forte
+          />
+          {a.swapTotal > 0 && <Barra valor={swapPct} risco={rSwap} rotulo="Swap em uso" />}
+          <Linha rotulo="SSD" valor={`${gbDisco(a.discoLivre)} GB livres`} cor={DESTAQUE} forte />
+          <Barra valor={discoPct} risco={rDisco} rotulo="SSD ocupado" />
+        </Card>
+
+        {/* Apps */}
+        {a.swapUsado >= 50 * 2 ** 20 && a.appsSwap.length > 0 ? (
+          // Com swap: quem mais tem memória comprimida/no swap; número pequeno antes da RAM.
+          <Card titulo="Top apps swap" extra="swap · RAM">
+            {a.appsSwap.map(x => (
+              <Box key={`w${x.nome}`} flexDirection="row" alignItems="center" gap="xs">
+                <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                  <Text size={T} wrap="truncate-end">
+                    {x.nome.replace(' (sessões)', '')}
+                  </Text>
+                </Box>
+                <Box flexShrink={0}>
+                  <Text size="caption" tabular color={corRisco(riscoSwap(x.comprimido))}>
+                    {ram(x.comprimido)}
+                  </Text>
+                </Box>
+                <Box flexShrink={0}>
+                  <Text size={T} tabular>
+                    {ram(x.ramBytes)}
+                  </Text>
+                </Box>
+              </Box>
+            ))}
+          </Card>
+        ) : (
+          <Card titulo="Top apps RAM" extra="aprox.">
+            {a.apps.slice(0, 5).map(x => (
+              <Linha key={`a${x.nome}`} rotulo={x.nome.replace(' (sessões)', '')} valor={ram(x.ramBytes)} />
+            ))}
+          </Card>
+        )}
+
+        {/* Sessões do Claude */}
+        <Card
+          cor={COR_CLAUDE}
+          titulo={`Claude · ${a.sessoes.length} sessões`}
+          extra={esperando > 0 ? `${esperando} esperando você` : remotas > 0 ? `📡 ${remotas} remoto` : undefined}
+          corExtra={esperando > 0 ? COR_ESPERA : undefined}
+        >
+          {a.sessoes.length === 0 && (
+            <Text dimColor size={T}>
+              Nenhuma sessão aberta.
+            </Text>
+          )}
+          {a.sessoes.map(x => {
+            const st = estado(x.status)
+
+            return (
+              <Box key={`s${x.pid}`} flexDirection="row" alignItems="center" gap="xs">
+                <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                  <Button
+                    key={`abrir-${x.pid}`}
+                    plain
+                    hover={{ underline: true }}
+                    onPress={async () => {
+                      if (x.id !== '') await $.process.run(['open', `claude://code/continue?session=${x.id}`])
+                    }}
+                  >
+                    <Text size={T} color={st.cor}>
+                      ●{' '}
+                    </Text>
+                    <Text
+                      size={T}
+                      color={st.espera ? COR_ESPERA : x.propria ? DESTAQUE : undefined}
+                      weight={st.espera || x.propria ? 'semibold' : 'regular'}
+                      dimColor={st.parada && !x.propria}
+                    >
+                      {x.remoto ? '📡 ' : ''}
+                      {x.nome}
+                    </Text>
+                  </Button>
+                </Box>
+                {st.parada && !x.propria && (
+                  <Box flexShrink={0}>
+                    <Button key={`liberar-${x.pid}`} label="✕" plain dimColor onPress={() => liberar($, x.pid)} />
+                  </Box>
+                )}
+                <Box flexShrink={0}>
+                  <Text size={T} tabular color={x.propria ? DESTAQUE : undefined} dimColor={st.parada && !x.propria}>
+                    {ram(x.ramBytes)}
+                  </Text>
+                </Box>
+              </Box>
+            )
+          })}
+          <Linha rotulo="App Claude inteiro" valor={ram(a.claudeApp)} dim />
+        </Card>
+
+      </Box>
+    )
+  })
+}
