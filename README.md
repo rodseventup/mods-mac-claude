@@ -6,7 +6,7 @@
 
 Dois mods para o Claude Code no Mac (app Claude, aba Code, ou `claude` no terminal).
 
-- **monitor-mac**: na barra acima da caixa de mensagem mostra RAM, swap, SSD livre,
+- **monitor-mac**: na barra acima da caixa de mensagem mostra processador (CPU), RAM, swap, SSD livre,
   temperatura e quanto do contexto da conversa já foi usado. Logo abaixo ficam as sessões do
   Claude abertas, com quanta memória cada uma usa (clique para ir até ela, ✕ para fechar).
   O painel lateral **Monitor** (`/monitor`) traz os detalhes e os apps que mais consomem.
@@ -40,19 +40,20 @@ Os painéis abrem com um clique na barra ou com `/monitor` e `/pendencias`.
 
 ### Linha 1: selos do Mac
 
-`400K 34%` `48°` `RAM 11 GB` `SWP 1,2 GB` `SSD 115 GB` │ `🔔 3` `✎ 2`
+`400K 34%` `48°` `CPU 23%` `RAM 11 GB` `SWP 1,2 GB` `SSD 115 GB` │ `🔔 3` `✎ 2`
 
 | Selo | O que é | Ao clicar |
 |---|---|---|
 | **Azul `400K 34%`** ou **`1KK 12%`** | Memória da conversa desta sessão: o tamanho máximo (K = mil tokens, KK = milhão; `1KK` = 1 milhão) e quanto já foi usado. Fica **laranja** a partir de 80%: perto de o Claude resumir a conversa sozinho. | Pergunta **"Compactar a conversa desta sessão agora?"** com **Compactar** ou **Cancelar**. Compactar resume a conversa para liberar espaço (o Claude segue com o resumo, sem o texto inteiro); não tem como desfazer. |
 | **Temperatura** `48°` | Temperatura do chip. | Abre o painel **Monitor**. |
+| **CPU** | Quanto do processador está em uso agora (0 a 100% do Mac, medido como no Monitor de Atividade). | Abre o painel **Monitor**. |
 | **RAM** | Memória em uso. | Abre o painel **Monitor**. |
 | **SWP** | Swap: memória que o Mac jogou no disco por falta de RAM (só aparece quando há). | Abre o painel **Monitor**. |
 | **SSD** | Espaço livre no disco. | Abre o painel **Monitor**. |
 | **🔔 número** | Lembretes de hoje e atrasados. | Abre o painel **Pendências**. |
 | **✎ número** (laranja, cor do Claude) | Pendências que o Claude anotou na memória deste projeto. | Abre o painel **Pendências**. |
 
-**Cores dos selos do Mac** (temperatura, RAM, SWP, SSD): vão do **verde** (tranquilo) ao **amarelo** (atenção) e ao **vermelho** (crítico).
+**Cores dos selos do Mac** (temperatura, CPU, RAM, SWP, SSD): vão do **verde** (tranquilo) ao **amarelo** (atenção) e ao **vermelho** (crítico).
 Um **pontinho laranja** no 🔔 ou no ✎ quer dizer que chegou coisa nova que você ainda não viu.
 
 ### Linha 2: sessões do Claude abertas
@@ -84,8 +85,10 @@ Logo abaixo, um aviso vai **girando** a cada 5 segundos com o que é para hoje e
 
 ### Painel Monitor
 
-Barras de RAM, swap e disco, temperatura, pressão de memória, histórico do uso de RAM,
-**apps que mais consomem** memória e swap, e a lista das sessões (com o mesmo ✕ para fechar as paradas).
+No topo, **5 mini-cards lado a lado** — TEMP, CPU, RAM, SWAP e SSD — cada um com o número na cor
+do risco e uma barrinha; embaixo, pressão de memória, núcleos e carga do processador. Depois,
+histórico do uso de RAM, **apps que mais consomem** CPU (100% = um núcleo inteiro), memória e swap,
+e a lista das sessões (com o mesmo ✕ para fechar as paradas).
 
 ### Painel Pendências
 

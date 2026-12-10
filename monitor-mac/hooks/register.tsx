@@ -50,14 +50,15 @@ const SCRIPT = [
   'echo @@MEM; sysctl -n hw.memsize kern.memorystatus_vm_pressure_level; vm_stat',
   'echo @@SWAP; sysctl -n vm.swapusage',
   'echo @@DISK; df -k /System/Volumes/Data 2>/dev/null | tail -1 || df -k / | tail -1',
-  'echo @@PS; ps -axo pid=,ppid=,rss=,comm=',
+  'echo @@PS; ps -axo pid=,ppid=,rss=,pcpu=,comm=',
+  'echo @@CPU; sysctl -n hw.logicalcpu; sysctl -n vm.loadavg',
   'echo @@SELF; echo $PPID',
   'echo @@TEMP; "$TEMP_BIN" 2>/dev/null',
   'echo @@CMPRS; [ "$CMPRS" = 1 ] && top -l 1 -o cmprs -n 80 -stats pid,cmprs 2>/dev/null | tail -n +2',
   'echo @@SESS; for f in "$HOME"/.claude/sessions/*.json; do [ -f "$f" ] && cat "$f" && echo; done',
 ].join('\n')
 
-type Proc = { pid: number; ppid: number; rss: number; comm: string }
+type Proc = { pid: number; ppid: number; rss: number; cpu: number; comm: string }
 
 function secoes(texto: string): Record<string, string[]> {
   const out: Record<string, string[]> = {}
@@ -88,6 +89,25 @@ function nomeDoApp(comm: string): string {
 
 // Temperatura: o binário bin/temperatura (fonte em tools/temperatura.swift) lê os
 // sensores do chip sem senha e imprime uma linha JSON.
+// Uso do processador pela diferença dos contadores (user+system+nice ÷ total) entre duas leituras.
+let ticksAntes: number[] | null = null
+function cpuPorTicks(linhas: string[]): number | null {
+  try {
+    const t = (JSON.parse(linhas[0] ?? '') as { ticks?: number[] | null }).ticks
+    if (!Array.isArray(t) || t.length < 4) return null
+    const antes = ticksAntes
+    ticksAntes = t
+    if (antes === null) return null
+    const d = t.map((v, i) => v - (antes[i] ?? 0))
+    const total = d[0]! + d[1]! + d[2]! + d[3]!
+    if (total <= 0 || d.some(x => x < 0)) return null
+
+    return ((d[0]! + d[1]! + d[3]!) / total) * 100
+  } catch {
+    return null
+  }
+}
+
 function lerTemp(linhas: string[]): Amostra['temp'] {
   try {
     const j = JSON.parse(linhas[0] ?? '') as { cpu?: number | null; estado?: string }
@@ -135,9 +155,9 @@ function analisar(texto: string, propriaId: string): Amostra {
   const procs = new Map<number, Proc>()
   const filhos = new Map<number, number[]>()
   for (const linha of s['PS'] ?? []) {
-    const m = linha.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/)
+    const m = linha.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+([\d.,]+)\s+(.*)$/)
     if (!m) continue
-    const p: Proc = { pid: Number(m[1]), ppid: Number(m[2]), rss: Number(m[3]) * 1024, comm: m[4]! }
+    const p: Proc = { pid: Number(m[1]), ppid: Number(m[2]), rss: Number(m[3]) * 1024, cpu: Number(m[4]!.replace(',', '.')) || 0, comm: m[5]! }
     procs.set(p.pid, p)
     const lista = filhos.get(p.ppid) ?? []
     lista.push(p.pid)
@@ -170,8 +190,9 @@ function analisar(texto: string, propriaId: string): Amostra {
   const porApp = new Map<string, App>()
   for (const p of procs.values()) {
     const nome = nomeDoApp(p.comm)
-    const a = porApp.get(nome) ?? { nome, ramBytes: 0, processos: 0, comprimido: 0 }
+    const a = porApp.get(nome) ?? { nome, ramBytes: 0, processos: 0, comprimido: 0, cpu: 0 }
     a.ramBytes += p.rss
+    a.cpu += p.cpu
     a.processos += 1
     a.comprimido += cmprsPid.get(p.pid) ?? 0
     porApp.set(nome, a)
@@ -182,6 +203,14 @@ function analisar(texto: string, propriaId: string): Amostra {
     for (const x of porApp.values()) x.comprimido = cacheComprimido.get(x.nome) ?? 0
   }
   const apps = [...porApp.values()].sort((a, b) => b.ramBytes - a.ramBytes).slice(0, 6)
+  // CPU: %cpu do ps (média curta que o macOS mantém por processo; 100% = um núcleo inteiro).
+  // Total do Mac = soma ÷ núcleos, de 0 a 100%, igual ao "% CPU usada" do Monitor de Atividade.
+  const linCpu = s['CPU'] ?? []
+  const nucleos = Math.max(1, Number(linCpu[0] ?? 1) || 1)
+  const carga = Number((linCpu[1] ?? '').replace(/[{}]/g, '').trim().split(/\s+/)[0]?.replace(',', '.') ?? 0) || 0
+  const somaCpu = [...procs.values()].reduce((t, p) => t + p.cpu, 0)
+  const cpuPct = Math.min(100, cpuPorTicks(s['TEMP'] ?? []) ?? somaCpu / nucleos) // 1ª leitura: estimativa do ps
+  const appsCpu = [...porApp.values()].filter(x => x.cpu >= 0.5).sort((a, b) => b.cpu - a.cpu).slice(0, 5)
   const appsSwap = [...porApp.values()].filter(x => x.comprimido > 0).sort((a, b) => b.comprimido - a.comprimido).slice(0, 5)
 
   const appClaude = [...procs.values()].find(p => p.comm === '/Applications/Claude.app/Contents/MacOS/Claude')
@@ -228,6 +257,10 @@ function analisar(texto: string, propriaId: string): Amostra {
     discoTotal,
     discoLivre,
     claudeApp,
+    cpuPct,
+    nucleos,
+    carga,
+    appsCpu,
     custoMs: 0,
     temp: lerTemp(s['TEMP'] ?? []),
     contexto: null,
@@ -457,6 +490,8 @@ const riscoTemp = (c: number, estado: string) =>
   Math.max(rampa(c, 65, 100), estado === 'critical' ? 1 : estado === 'serious' ? 0.8 : estado === 'fair' ? 0.5 : 0)
 const estadoTemp = (e: string) => (e === 'critical' ? 'crítico' : e === 'serious' ? 'quente' : e === 'fair' ? 'aquecendo' : '')
 const riscoDisco = (pctDisco: number) => rampa(pctDisco, 70, 95)
+// CPU: tranquilo até 50% do Mac, crítico perto de 95%
+const riscoCpu = (pctCpu: number) => rampa(pctCpu, 50, 95)
 const riscoSwap = (bytes: number) => rampa(bytes / 2 ** 30, 0, 4)
 const palavraRisco = (r: number) => (r >= 0.85 ? 'crítico' : r >= 0.5 ? 'atenção' : r > 0 ? 'ok' : 'tranquilo')
 const pressaoTexto = (n: number) =>
@@ -585,6 +620,10 @@ export const register: Register = on => {
         w: SELO_W,
         alt: `Temperatura ${Math.round(temp.cpu)} graus`,
       })
+    }
+    if (typeof a.cpuPct === 'number') {
+      const tCpu = `CPU ${Math.round(a.cpuPct)}%`
+      selos.push({ id: 'cpu', acao: abrirPainel, texto: tCpu, risco: riscoCpu(a.cpuPct), w: larguraSelo(tCpu), alt: `Processador em uso ${Math.round(a.cpuPct)}%` })
     }
     const tRam = `RAM ${gb(a.ramUsada)} GB`
     const tDisco = `SSD ${gbDisco(a.discoLivre)} GB`
@@ -810,16 +849,6 @@ export const register: Register = on => {
         {/* Sistema */}
         <Card
           titulo="Mac"
-          selo={
-            a.temp !== null && a.temp.cpu !== null && Svg !== undefined ? (
-              <Svg
-                source={seloSvg(`${Math.round(a.temp.cpu)}°`, corRisco(riscoTemp(a.temp.cpu, a.temp.estado)))}
-                alt={`Temperatura do chip: ${Math.round(a.temp.cpu)} graus`}
-                width={SELO_W}
-                height={SELO_H}
-              />
-            ) : undefined
-          }
           direita={
             base !== null ? (
               <Box flexDirection="row" alignItems="center" gap="xs">
@@ -840,22 +869,47 @@ export const register: Register = on => {
             ) : undefined
           }
         >
-          <Linha rotulo="RAM" valor={`${gb(a.ramUsada)} GB`} cor={DESTAQUE} forte />
-          <Barra valor={ramPct} risco={rRam} rotulo="RAM em uso" />
+          {/* Mini-cards lado a lado: rótulo, valor na cor do risco e barrinha */}
+          <Box flexDirection="row" gap="xs" marginTop="xs">
+            {[
+              ...(a.temp !== null && a.temp.cpu !== null
+                ? [{ k: 'TEMP', v: `${Math.round(a.temp.cpu)}°`, pct: Math.min(100, a.temp.cpu), r: riscoTemp(a.temp.cpu, a.temp.estado), alt: 'Temperatura do chip' }]
+                : []),
+              ...(typeof a.cpuPct === 'number'
+                ? [{ k: 'CPU', v: `${Math.round(a.cpuPct)}%`, pct: a.cpuPct, r: riscoCpu(a.cpuPct), alt: 'Processador em uso' }]
+                : []),
+              { k: 'RAM', v: `${gb(a.ramUsada)} GB`, pct: ramPct, r: rRam, alt: 'RAM em uso' },
+              { k: 'SWAP', v: a.swapTotal > 0 ? `${gb(a.swapUsado)} GB` : '0', pct: swapPct, r: rSwap, alt: 'Swap em uso' },
+              { k: 'SSD', v: `${gbDisco(a.discoLivre)} GB`, pct: discoPct, r: rDisco, alt: 'SSD ocupado' },
+            ].map(m => (
+              <Box
+                key={`mini-${m.k}`}
+                flexDirection="column"
+                flexGrow={1}
+                flexShrink={1}
+                minWidth={0}
+                paddingX="xs"
+                paddingY="xs"
+                borderStyle="round"
+                borderColor="rgba(128,128,128,0.25)"
+                backgroundColor="rgba(128,128,128,0.10)"
+              >
+                <Text size={T} dimColor wrap="truncate-end">
+                  {m.k}
+                </Text>
+                <Text size={T} weight="bold" tabular color={corRisco(m.r)} wrap="truncate-end">
+                  {m.v}
+                </Text>
+                <Barra valor={m.pct} risco={m.r} rotulo={m.alt} />
+              </Box>
+            ))}
+          </Box>
           <Text size={T} dimColor wrap="truncate-end">
             pressão <Text color={pr.cor}>{pr.txt}</Text>
             {a.temp !== null && estadoTemp(a.temp.estado) !== '' ? ` · chip ${estadoTemp(a.temp.estado)}` : ''}
+            {typeof a.nucleos === 'number' ? ` · ${a.nucleos} núcleos · carga ${String(Math.round(a.carga * 10) / 10).replace('.', ',')}` : ''}
+            {' · SSD livre'}
           </Text>
-          <Linha
-            rotulo="Swap"
-            valor={a.swapTotal > 0 ? ram(a.swapUsado) : 'nenhum'}
-            cor={a.swapTotal > 0 ? DESTAQUE : undefined}
-            dim={a.swapTotal === 0}
-            forte
-          />
-          {a.swapTotal > 0 && <Barra valor={swapPct} risco={rSwap} rotulo="Swap em uso" />}
-          <Linha rotulo="SSD" valor={`${gbDisco(a.discoLivre)} GB livres`} cor={DESTAQUE} forte />
-          <Barra valor={discoPct} risco={rDisco} rotulo="SSD ocupado" />
         </Card>
 
         {/* Apps */}
@@ -886,6 +940,14 @@ export const register: Register = on => {
           <Card titulo="Top apps RAM" extra="aprox.">
             {a.apps.slice(0, 5).map(x => (
               <Linha key={`a${x.nome}`} rotulo={x.nome.replace(' (sessões)', '')} valor={ram(x.ramBytes)} />
+            ))}
+          </Card>
+        )}
+
+        {(a.appsCpu ?? []).length > 0 && (
+          <Card titulo="Top apps CPU" extra="100% = 1 núcleo">
+            {a.appsCpu.map(x => (
+              <Linha key={`c${x.nome}`} rotulo={x.nome.replace(' (sessões)', '')} valor={`${Math.round(x.cpu)}%`} />
             ))}
           </Card>
         )}

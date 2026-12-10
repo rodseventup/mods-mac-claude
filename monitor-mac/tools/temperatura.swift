@@ -37,4 +37,13 @@ let estado = estados[min(estados.count - 1, ProcessInfo.processInfo.thermalState
 func num(_ v: Double?) -> String { v.map { String(format: "%.1f", $0) } ?? "null" }
 let maximo = cpu.max()
 let media = cpu.isEmpty ? nil : cpu.reduce(0, +) / Double(cpu.count)
-print("{\"cpu\":\(num(maximo)),\"media\":\(num(media)),\"bateria\":\(num(bateria)),\"estado\":\"\(estado)\",\"sensores\":\(cpu.count)}")
+// Contadores de tempo do processador (desde que o Mac ligou): o mod guarda a leitura anterior
+// e calcula a % de uso pela diferença — mesmo método do Monitor de Atividade.
+var carga = host_cpu_load_info()
+var tam = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.stride / MemoryLayout<integer_t>.stride)
+let okTicks = withUnsafeMutablePointer(to: &carga) {
+  $0.withMemoryRebound(to: integer_t.self, capacity: Int(tam)) { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &tam) }
+} == KERN_SUCCESS
+let t = carga.cpu_ticks
+let ticks = okTicks ? "[\(t.0),\(t.1),\(t.2),\(t.3)]" : "null" // user, system, idle, nice
+print("{\"cpu\":\(num(maximo)),\"media\":\(num(media)),\"bateria\":\(num(bateria)),\"estado\":\"\(estado)\",\"sensores\":\(cpu.count),\"ticks\":\(ticks)}")

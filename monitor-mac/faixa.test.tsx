@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 const amostra = {
   em: 0, ramTotal: 16 * 2 ** 30, ramUsada: 11 * 2 ** 30, ramApps: 0, ramFixa: 0, ramComprimida: 0, ramCache: 0,
-  pressao: 1, swapTotal: 2 * 2 ** 30, swapUsado: 1.2 * 2 ** 30, discoTotal: 494e9, discoLivre: 115e9, claudeApp: 0, custoMs: 50,
+  pressao: 1, swapTotal: 2 * 2 ** 30, swapUsado: 1.2 * 2 ** 30, discoTotal: 494e9, discoLivre: 115e9, claudeApp: 0, cpuPct: 23.4, nucleos: 10, carga: 3.9, appsCpu: [{ nome: "Claude", ramBytes: 0, processos: 3, comprimido: 0, cpu: 120 }], custoMs: 50,
   temp: { cpu: 48, estado: 'nominal' }, contexto: { pct: 34, tokens: 68000, janela: 200000 }, apps: [],
   appsSwap: [{ nome: 'Dia', ramBytes: 3e9, processos: 36, comprimido: 218 * 2 ** 20 }],
   sessoes: [
@@ -32,6 +32,7 @@ test('faixa desenha', async ($, on) => {
     if (surface === 'desktop') expect(await ui.find({ type: 'Svg', alt: '3 pendências do Claude' } as never)).toBeTruthy()
     else expect(await ui.find({ type: 'Text', text: /^12$/ })).toBeTruthy()
     if (surface === 'desktop') expect(selo?.props?.alt).toBe('Contexto usado desta sessão: 34%')
+    if (surface === 'desktop') expect(await ui.find({ type: 'Svg', alt: 'Processador em uso 23%' } as never)).toBeTruthy()
     console.log(surface, 'texto:', t?.text ?? '(nada)')
     expect(t).toBeTruthy()
     // sessão que acabou de trabalhar e não foi aberta: nome em verde
@@ -62,6 +63,10 @@ test('painel desenha', async ($, on) => {
   } as never)
   expect(await ui.find({ type: 'Text', text: /Revisar rela/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /TOP APPS SWAP/ })).toBeTruthy()
+  // mini-cards do Mac, lado a lado
+  for (const k of ['TEMP', 'CPU', 'RAM', 'SWAP', 'SSD']) expect(await ui.find({ type: 'Text', text: new RegExp(`^${k}$`) })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^23%$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /TOP APPS CPU/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /218 MB/ })).toBeTruthy()
   await ui.unmount()
 })

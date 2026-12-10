@@ -10,7 +10,7 @@ export type Sessao = {
   ramBytes: number
 }
 
-export type App = { nome: string; ramBytes: number; processos: number; comprimido: number }
+export type App = { nome: string; ramBytes: number; processos: number; comprimido: number; cpu: number }
 
 export type Amostra = {
   em: number
@@ -26,6 +26,10 @@ export type Amostra = {
   discoTotal: number
   discoLivre: number
   claudeApp: number
+  cpuPct: number
+  nucleos: number
+  carga: number
+  appsCpu: App[]
   custoMs: number
   temp: { cpu: number | null; estado: string } | null
   contexto: { pct: number | null; tokens: number | null; janela: number } | null
