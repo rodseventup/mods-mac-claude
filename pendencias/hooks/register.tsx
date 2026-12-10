@@ -825,7 +825,11 @@ export const register: Register = on => {
       titulo: `${r.deEmail ? '📧 ' : ''}${r.lista}: ${r.deEmail ? r.titulo.replace(/^📧\s*/, '') : r.titulo}`,
     }))
     const hojeTodos = [...caixa, ...hojeOutras]
-    const outrosResto = (ext?.lembretes.length ?? 0) - daLista.length - outrosAtrasados.length - hojeOutras.length
+    // Sem atraso em outras listas (nem de hoje): ficam escondidos atrás de "+N … ▸", com o nome da lista
+    const outrosSemAtraso = (ext?.lembretes.filter(r => r.lista !== LISTA && !r.atrasado && !(r.quando ?? '').startsWith('hoje')) ?? []).map(r => ({
+      ...r,
+      titulo: `${r.deEmail ? '📧 ' : ''}${r.lista}: ${r.deEmail ? r.titulo.replace(/^📧\s*/, '') : r.titulo}`,
+    }))
 
     return (
       <Box flexDirection="column">
@@ -901,16 +905,19 @@ export const register: Register = on => {
           </Card>
         )}
 
-        {ext !== null && outrosAtrasados.length > 0 && (
+        {ext !== null && (outrosAtrasados.length > 0 || outrosSemAtraso.length > 0) && (
           <Card titulo="Atrasados em outras listas" cor={COR_CARD.atrasados} icone="atrasados" numero={outrosAtrasados.length}>
             {outrosAtrasados.slice(0, limite('atr', 5)).map(r => (
               <Item key={`at-${r.id}`} r={r} />
             ))}
             <Mais card="atr" total={outrosAtrasados.length} n={5} nome="atrasados" />
-            {outrosResto > 0 && (
-              <Text size={T} dimColor>
-                +{outrosResto} lembretes sem atraso em outras listas
-              </Text>
+            {tudoP.has('semAtraso') && outrosSemAtraso.map(r => <Item key={`sa-${r.id}`} r={r} />)}
+            {outrosSemAtraso.length > 0 && (
+              <Button key="mais-semAtraso" plain hover={{ underline: true, scope: 'mais-semAtraso' }} onPress={() => alternarTudo('semAtraso')}>
+                <Text size={T} dimColor>
+                  {tudoP.has('semAtraso') ? 'esconder os sem atraso ▴' : `+${outrosSemAtraso.length} lembretes sem atraso em outras listas ▸`}
+                </Text>
+              </Button>
             )}
           </Card>
         )}

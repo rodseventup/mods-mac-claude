@@ -124,3 +124,19 @@ test('"+N para hoje ▸" abre a lista inteira', async ($, on) => {
   verT = []
   ext.lembretes.splice(-15)
 })
+
+test('"+N lembretes sem atraso ▸" mostra os de outras listas', async ($, on) => {
+  const outro = { id: 'o1', chave: '', titulo: 'Renovar seguro do carro', lista: 'Lembretes', quando: '20/12', atrasado: false, vence: '2026-12-20T03:00:00Z', deEmail: false, link: '' }
+  ext.lembretes.push(outro)
+  const props = { title: 'Pendências', isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} }
+  estado(on)
+  let ui = await $.ui.mount({ plugin: 'pendencias', component: 'Pane', requestId: 'pendencias', surface: 'desktop', props } as never)
+  expect((await ui.find({ type: 'Text', text: /sem atraso em outras listas ▸$/ }))?.text).toMatch(/^\+\d+ lembretes sem atraso/)
+  expect(await ui.find({ type: 'Text', text: /Renovar seguro/ })).toBeFalsy()
+  await ui.unmount()
+  verT = ['semAtraso']
+  ui = await $.ui.mount({ plugin: 'pendencias', component: 'Pane', requestId: 'pendencias', surface: 'desktop', props } as never)
+  expect((await ui.find({ type: 'Text', text: /Renovar seguro/ }))?.text).toBe('Lembretes: Renovar seguro do carro')
+  verT = []
+  ext.lembretes.pop()
+})
