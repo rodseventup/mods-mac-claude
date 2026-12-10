@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 let progAb = false
+let verT: string[] = []
 const ext = {
   permitido: true,
   em: 0,
@@ -23,6 +24,8 @@ function estado(on: Parameters<Parameters<typeof test>[1]>[1]) {
       ? { shape: 'ext-2', value: ext }
       : k.includes('claude')
         ? { shape: 'pend-1', value: [{ titulo: 'Cobrança inadimplentes', motivo: 'faltam os 2 testes manuais', arquivo: 'project_cobranca.md' }] }
+        : k.includes('verTudo')
+        ? { shape: 'vertudo-1', value: verT }
         : k.includes('progAberto')
         ? { shape: 'progab-1', value: progAb }
         : k.includes('aberta')
@@ -103,4 +106,21 @@ test('programadas aberto lista as futuras com ↑ adiantar', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /Pagar: fatura do cartão/ })).toBeTruthy()
   expect(await ui.find({ type: 'Svg', alt: 'Adiantar para hoje' } as never)).toBeTruthy()
   progAb = false
+})
+
+test('"+N para hoje ▸" abre a lista inteira', async ($, on) => {
+  const extras = Array.from({ length: 15 }, (_, i) => ({ id: `h${i}`, chave: `claude-${i}`, titulo: `Tarefa extra ${i}`, lista: 'Pendências', quando: 'hoje', atrasado: false, vence: '2026-12-05T03:00:00Z', deEmail: false, link: '' }))
+  ext.lembretes.push(...extras)
+  const props = { title: 'Pendências', isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} }
+  estado(on)
+  let ui = await $.ui.mount({ plugin: 'pendencias', component: 'Pane', requestId: 'pendencias', surface: 'desktop', props } as never)
+  expect((await ui.find({ type: 'Text', text: /para hoje ▸$/ }))?.text).toMatch(/^\+\d+ para hoje ▸$/)
+  expect(await ui.find({ type: 'Text', text: /Tarefa extra 14/ })).toBeFalsy()
+  await ui.unmount()
+  verT = ['hoje']
+  ui = await $.ui.mount({ plugin: 'pendencias', component: 'Pane', requestId: 'pendencias', surface: 'desktop', props } as never)
+  expect(await ui.find({ type: 'Text', text: /Tarefa extra 14/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /mostrar menos/ })).toBeTruthy()
+  verT = []
+  ext.lembretes.splice(-15)
 })

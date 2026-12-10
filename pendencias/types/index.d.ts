@@ -23,6 +23,7 @@ declare module 'claude-code' {
       concluidos: Shaped<string[]>
       agendaOk: Shaped<string[]>
       progAberto: Shaped<boolean>
+      verTudo: Shaped<string[]>
       novidades: Shaped<Novo[]>
       aberta: Shaped<{ arquivo: string; texto: string } | null>
     }

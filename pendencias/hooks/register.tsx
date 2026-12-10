@@ -25,6 +25,8 @@ const concluidos = atom({ plugin: 'pendencias', key: 'concluidos' } as const, []
 const novidades = atom({ plugin: 'pendencias', key: 'novidades' } as const, [], { shape: 'novos-1' })
 const agendaOk = atom({ plugin: 'pendencias', key: 'agendaOk' } as const, [], { shape: 'agok-1' })
 // Card "Pendências programadas": começa recolhido; clicar no título abre/fecha
+// Cards com "+N" clicado: mostram a lista inteira até clicar em "mostrar menos"
+const verTudo = atom({ plugin: 'pendencias', key: 'verTudo' } as const, [], { shape: 'vertudo-1' })
 const progAberto = atom({ plugin: 'pendencias', key: 'progAberto' } as const, false, { shape: 'progab-1' })
 const chaveEv = (ev: { titulo: string; inicio: string }) => `${ev.titulo}|${ev.inicio}`
 // Código curto da chave para key/scope da UI (escopo de hover aceita no máximo 64 caracteres)
@@ -680,6 +682,18 @@ export const register: Register = on => {
     const Markdown = 'Markdown' in elementos ? elementos.Markdown : undefined
     const memAberta = await read($, aberta)
     const progAbertoP = await read($, progAberto)
+    const tudoP = new Set(await read($, verTudo))
+    const alternarTudo = (card: string) => update($, verTudo, l => (l.includes(card) ? l.filter(x => x !== card) : [...l, card]))
+    const limite = (card: string, n: number) => (tudoP.has(card) ? Infinity : n)
+    // "+4 para hoje ▸" clicável: abre a lista inteira; aberta, vira "mostrar menos ▴"
+    const Mais = (p: { card: string; total: number; n: number; nome: string }) =>
+      p.total > p.n ? (
+        <Button key={`mais-${p.card}`} plain hover={{ underline: true, scope: `mais-${p.card}` }} onPress={() => alternarTudo(p.card)}>
+          <Text size={T} dimColor>
+            {tudoP.has(p.card) ? 'mostrar menos ▴' : `+${p.total - p.n} ${p.nome} ▸`}
+          </Text>
+        </Button>
+      ) : null
     const okAgendaP = new Set(await read($, agendaOk))
     const ext = await visiveis($)
     const cla = await read($, claude)
@@ -865,14 +879,10 @@ export const register: Register = on => {
                 Nada para hoje.
               </Text>
             )}
-            {hojeTodos.slice(0, 12).map(r => (
+            {hojeTodos.slice(0, limite('hoje', 12)).map(r => (
               <Item key={`cx-${r.id}`} r={r} />
             ))}
-            {hojeTodos.length > 12 && (
-              <Text size={T} dimColor>
-                +{hojeTodos.length - 12} para hoje
-              </Text>
-            )}
+            <Mais card="hoje" total={hojeTodos.length} n={12} nome="para hoje" />
           </Card>
         )}
 
@@ -886,24 +896,20 @@ export const register: Register = on => {
             aberto={progAbertoP}
             alternar={() => update($, progAberto, v => !v)}
           >
-            {progAbertoP && programados.slice(0, 20).map(r => <Item key={`pg-${r.id}`} r={r} adiantar />)}
-            {progAbertoP && programados.length > 20 && (
-              <Text size={T} dimColor>
-                +{programados.length - 20} programadas
-              </Text>
-            )}
+            {progAbertoP && programados.slice(0, limite('prog', 20)).map(r => <Item key={`pg-${r.id}`} r={r} adiantar />)}
+            {progAbertoP && <Mais card="prog" total={programados.length} n={20} nome="programadas" />}
           </Card>
         )}
 
         {ext !== null && outrosAtrasados.length > 0 && (
           <Card titulo="Atrasados em outras listas" cor={COR_CARD.atrasados} icone="atrasados" numero={outrosAtrasados.length}>
-            {outrosAtrasados.slice(0, 5).map(r => (
+            {outrosAtrasados.slice(0, limite('atr', 5)).map(r => (
               <Item key={`at-${r.id}`} r={r} />
             ))}
-            {(outrosAtrasados.length > 5 || outrosResto > 0) && (
+            <Mais card="atr" total={outrosAtrasados.length} n={5} nome="atrasados" />
+            {outrosResto > 0 && (
               <Text size={T} dimColor>
-                {outrosAtrasados.length > 5 ? `+${outrosAtrasados.length - 5} atrasados · ` : ''}
-                {outrosResto > 0 ? `+${outrosResto} lembretes sem atraso` : ''}
+                +{outrosResto} lembretes sem atraso em outras listas
               </Text>
             )}
           </Card>
