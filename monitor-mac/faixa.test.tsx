@@ -30,7 +30,7 @@ test('faixa desenha', async ($, on) => {
     // selos de Pendências (ícone + número) na linha de cima
     if (surface === 'desktop') expect(await ui.find({ type: 'Svg', alt: '12 pendências (lista Pendências, atrasados e de hoje)' } as never)).toBeTruthy()
     if (surface === 'desktop') expect(await ui.find({ type: 'Svg', alt: '3 pendências do Claude' } as never)).toBeTruthy()
-    else expect(await ui.find({ type: 'Text', text: /^12$/ })).toBeTruthy()
+    else expect(await ui.find({ type: 'Text', text: /^\s*12$/ })).toBeTruthy()
     if (surface === 'desktop') expect(selo?.props?.alt).toBe('Contexto usado desta sessão: 34%')
     if (surface === 'desktop') expect(await ui.find({ type: 'Svg', alt: 'Processador em uso 23%' } as never)).toBeTruthy()
     console.log(surface, 'texto:', t?.text ?? '(nada)')

@@ -674,8 +674,10 @@ export const register: Register = on => {
                     <Svg source={seloIconeSvg(s.icone, s.texto, s.cor, s.novo)} alt={s.alt} width={larguraSeloIcone(s.texto)} height={SELO_H} />
                     <Box position="absolute" top={0} left={0}>
                       <Button key={`btn-p-${s.id}`} plain hover={{ scope: `selo-p-${s.id}` }} onPress={() => $.command.run({ command: 'pendencias' } as never)}>
+                        {/* espaços invisíveis do tamanho do ícone + número: o clique pega o selo inteiro,
+                            não só o ícone (antes clicar no número não fazia nada) */}
                         <Text size="caption" weight="bold" color={INVISIVEL}>
-                          {s.texto}
+                          {`${'\u00a0'.repeat(6)}${s.texto}`}
                         </Text>
                       </Button>
                     </Box>
