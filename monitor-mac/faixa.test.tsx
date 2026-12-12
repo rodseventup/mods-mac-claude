@@ -1,5 +1,12 @@
 import { expect, test } from 'claude-code/testing'
 
+// O find() do teste ignora "alt": procura a imagem pela descrição de verdade.
+async function svgCom(ui: { findAll: (q: never) => Promise<unknown[]> }, alt: string): Promise<unknown> {
+  const todos = (await ui.findAll({ type: 'Svg' } as never)) as { props?: { alt?: string } }[]
+
+  return todos.find(x => x.props?.alt === alt)
+}
+
 const amostra = {
   em: 0, ramTotal: 16 * 2 ** 30, ramUsada: 11 * 2 ** 30, ramApps: 0, ramFixa: 0, ramComprimida: 0, ramCache: 0,
   pressao: 1, swapTotal: 2 * 2 ** 30, swapUsado: 1.2 * 2 ** 30, discoTotal: 494e9, discoLivre: 115e9, claudeApp: 0, cpuPct: 23.4, nucleos: 10, carga: 3.9, appsCpu: [{ nome: "Claude", ramBytes: 0, processos: 3, comprimido: 0, cpu: 120 }], custoMs: 50,
@@ -28,11 +35,12 @@ test('faixa desenha', async ($, on) => {
     // agenda e pendências saíram daqui (mod "pendencias")
     expect(await ui.find({ type: 'Text', text: /Responder: proposta/ })).toBeFalsy()
     // selos de Pendências (ícone + número) na linha de cima
-    if (surface === 'desktop') expect(await ui.find({ type: 'Svg', alt: '12 pendências (lista Pendências, atrasados e de hoje)' } as never)).toBeTruthy()
-    if (surface === 'desktop') expect(await ui.find({ type: 'Svg', alt: '3 pendências do Claude' } as never)).toBeTruthy()
-    else expect(await ui.find({ type: 'Text', text: /^\s*12$/ })).toBeTruthy()
+    if (surface === 'desktop') expect(await svgCom(ui, '12 pendências (lista Pendências, atrasados e de hoje)')).toBeTruthy()
+    if (surface === 'desktop') expect(await svgCom(ui, '3 pendências do Claude')).toBeTruthy()
+    else expect(await ui.find({ type: "Text", text: /^\s*12$/ })).toBeTruthy()
     if (surface === 'desktop') expect(selo?.props?.alt).toBe('Contexto usado desta sessão: 34%')
-    if (surface === 'desktop') expect(await ui.find({ type: 'Svg', alt: 'Processador em uso 23%' } as never)).toBeTruthy()
+    if (surface === 'desktop') expect(await svgCom(ui, 'Processador em uso 23%')).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /⏻ desligar/ })).toBeTruthy()
     console.log(surface, 'texto:', t?.text ?? '(nada)')
     expect(t).toBeTruthy()
     // sessão que acabou de trabalhar e não foi aberta: nome em verde
@@ -70,3 +78,76 @@ test('painel desenha', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /218 MB/ })).toBeTruthy()
   await ui.unmount()
 })
+
+test('desligado: a barra vira só o botão de ligar e os selos de pendências', async ($, on) => {
+  on('state.get', (_, e) => {
+    const k = JSON.stringify(e)
+    const v = k.includes('desligado') ? { shape: 'desl-1', value: true } : k.includes('agora') ? { shape: 'amostra-7', value: amostra } : k.includes('pendSelos') ? { shape: 'pendselos-3', value: [{ id: 'avisos', texto: '12', icone: 'sino', cor: '#ff9f0a', alt: '12 pendências', novo: false }] } : { shape: 'erro-1', value: null }
+
+    return { value: { value: v, version: 1 } }
+  })
+  const faixa = await $.ui.mount({
+    plugin: 'monitor-mac', component: 'AbovePrompt', surface: 'desktop',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 9 }, view: {} },
+  } as never)
+  expect(await faixa.find({ type: 'Text', text: /ligar monitor/ })).toBeTruthy()
+  expect(await svgCom(faixa, '12 pendências')).toBeTruthy()
+  expect(await svgCom(faixa, 'Processador em uso 23%')).toBeFalsy()
+  await faixa.unmount()
+  const painel = await $.ui.mount({
+    plugin: 'monitor-mac', component: 'Pane', requestId: 'monitor-mac', surface: 'desktop',
+    props: { title: 'Monitor', isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+  } as never)
+  expect(await painel.find({ type: 'Text', text: /Monitor desligado/ })).toBeTruthy()
+  await painel.unmount()
+})
+
+// Uma medição só para todas as sessões: conta quantas vezes o script de medição roda de verdade.
+const CASOS: [string, { medicaoHa: number | null; travaHa: number | null; ligado: boolean; carga?: number }, number][] = [
+  ['outra sessão mediu há 1 s: só lê o arquivo', { medicaoHa: 1000, travaHa: null, ligado: true }, 0],
+  ['medição vencida: esta sessão mede', { medicaoHa: 60000, travaHa: null, ligado: true }, 1],
+  ['nunca mediu: esta sessão mede', { medicaoHa: null, travaHa: null, ligado: true }, 1],
+  ['vencida, mas outra sessão está medindo agora: espera', { medicaoHa: 60000, travaHa: 1000, ligado: true }, 0],
+  ['trava velha (a sessão fechou no meio): assume', { medicaoHa: 60000, travaHa: 30000, ligado: true }, 1],
+  ['Mac sobrecarregado: medição de 15 s ainda vale', { medicaoHa: 15000, travaHa: null, ligado: true, carga: 80 }, 0],
+  ['desligado pelo botão: não mede', { medicaoHa: null, travaHa: null, ligado: false }, 0],
+]
+for (const [nome, c, esperado] of CASOS) {
+  test(`medição compartilhada — ${nome}`, async ($, on) => {
+    let medicoes = 0
+    const arquivos = new Map<string, string>()
+    arquivos.set('monitor-config.json', JSON.stringify({ ligado: c.ligado }))
+    if (c.medicaoHa !== null) {
+      const em = Date.now() - c.medicaoHa
+      arquivos.set('medicao.json', JSON.stringify({ em, a: { ...amostra, em, carga: c.carga ?? 3.9 }, ticks: null, cmprs: {}, cmprsEm: 0 }))
+    }
+    if (c.travaHa !== null) arquivos.set('medicao.lock', JSON.stringify({ eu: 'outra-sessao', em: Date.now() - c.travaHa }))
+    const nomeArq = (p: string) => p.split('/').pop() ?? ''
+    on('fs.read', (_, e) => {
+      const t = arquivos.get(nomeArq(e.path))
+      if (t === undefined) throw new Error('não existe')
+      return { value: t } as never
+    })
+    on('fs.write', (_, e) => {
+      arquivos.set(nomeArq(e.path), String((e as { text?: string }).text ?? ''))
+      return { value: undefined } as never
+    })
+    on('session.info', () => ({ value: { transcriptPath: '/Users/x/.claude/projects/p/minha-sessao.jsonl' } }) as never)
+    on('process.run', (_, e) => {
+      const cmd = e.argv.join(' ')
+      if (cmd.includes('@@MEM')) medicoes += 1
+      return { value: { exitCode: 0, stdout: '@@MEM\n17179869184\n1\n@@PS\n1 0 100 0.1 /sbin/launchd\n', stderr: '' } } as never
+    })
+    const ui = await $.ui.mount({
+      plugin: 'monitor-mac', component: 'Pane', requestId: 'monitor-mac', surface: 'desktop',
+      props: { title: 'Monitor', isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+    } as never)
+    await ui.press({ key: 'medir' } as never)
+    expect(medicoes).toBe(esperado)
+    // sem erro na tela: o zero é porque decidiu não medir, não porque quebrou
+    expect(await ui.find({ type: 'Text', text: /no implementation|erro|Error/i })).toBeFalsy()
+    expect(await ui.find({ type: 'Text', text: c.ligado ? (c.medicaoHa === null || esperado === 1 ? /CPU/ : /Revisar relatório/) : /Monitor desligado/ })).toBeTruthy()
+    if (esperado === 1) expect(JSON.parse(arquivos.get('medicao.json') ?? '{}').a.ramTotal).toBe(17179869184)
+    await ui.unmount()
+  })
+}

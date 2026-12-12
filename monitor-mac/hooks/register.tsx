@@ -42,6 +42,8 @@ async function lerPendSelos($: EngineInterface): Promise<void> {
     await update($, pendSelos, () => [])
   }
 }
+// Botão "desligar": vale para todas as sessões (arquivo monitor-config.json)
+const desligado = atom({ plugin: 'monitor-mac', key: 'desligado' } as const, false, { shape: 'desl-1' })
 const erro = atom({ plugin: 'monitor-mac', key: 'erro' } as const, null, {
   shape: 'erro-1',
 })
@@ -228,6 +230,7 @@ function analisar(texto: string, propriaId: string): Amostra {
       const entrada = String(j['entrypoint'] ?? '')
       sessoes.push({
         pid,
+        sid: String(j['sessionId'] ?? ''),
         id: String(j['hostSessionId'] ?? ''),
         propria: pid === propriaPid || (propriaId !== '' && String(j['sessionId'] ?? '') === propriaId),
         nome: String(j['name'] ?? '') || 'Sem nome',
@@ -291,9 +294,7 @@ async function compactar($: EngineInterface): Promise<void> {
     $.ui.toast('Não dá para compactar enquanto o Claude está trabalhando: tente quando ele terminar.')
   }
 }
-// Ler a memória comprimida por app custa ~0,5 s: só com swap em uso e a cada 5 leituras (15 s).
-let leituras = 0
-let comSwap = false
+// Memória comprimida por app, da última vez que o top rodou (no máximo 1x por minuto)
 let cacheComprimido = new Map<string, number>()
 
 // Contexto usado DESTA sessão (o mesmo número da linha de status); a chamada simples não custa nada.
@@ -389,23 +390,124 @@ async function desmarcarAcabou($: EngineInterface, id: string): Promise<void> {
   }
 }
 
-async function medir($: EngineInterface): Promise<void> {
+// ---------- Uma medição só para todas as sessões ----------
+// Antes cada sessão rodava ps/top/vm_stat a cada 3 s: com muitas abertas o Mac afogava, as tarefas
+// empilhavam e o Claude Code desligava o mod ("ran past its 30s budget", "crashed the hooks worker").
+// Agora a primeira sessão que achar a medição vencida mede e grava medicao.json; as outras só leem.
+type Medicao = { em: number; a: Amostra; ticks: number[] | null; cmprs: Record<string, number>; cmprsEm: number }
+const TRAVA_MS = 20000 // medição que passou disso travou ou a sessão fechou: outra assume
+const CMPRS_MS = 60000 // top (swap por app) é o comando mais pesado: no máximo 1x por minuto
+
+// Mac sobrecarregado (carga por núcleo alta) → mede menos vezes, para não piorar.
+// Muitas sessões abertas também espaçam: cada medição nova redesenha a barra de todas.
+export function intervaloPara(carga: number, nucleos: number, sessoes = 0): number {
+  const porNucleo = carga / Math.max(1, nucleos)
+
+  return porNucleo >= 5 ? 30000 : porNucleo >= 2 || sessoes > 8 ? 10000 : sessoes > 4 ? 6000 : INTERVALO_MS
+}
+
+// Tarefa de relógio: se a anterior ainda não acabou, pula esta vez (nunca empilha).
+const ocupadas = new Set<string>()
+async function umaPorVez(nome: string, tarefa: () => Promise<void>): Promise<void> {
+  if (ocupadas.has(nome)) return
+  ocupadas.add(nome)
+  try {
+    await tarefa()
+  } catch {
+    // tenta de novo na próxima volta
+  } finally {
+    ocupadas.delete(nome)
+  }
+}
+
+let pastaComum = ''
+async function pastaDados($: EngineInterface): Promise<string> {
+  if (pastaComum === '') {
+    const info = await $.session.info()
+    pastaComum = `${info.transcriptPath.split('/.claude/')[0] ?? ''}/Library/Application Support/Monitor Mac`
+  }
+
+  return pastaComum
+}
+async function lerArquivo<T>($: EngineInterface, caminho: string): Promise<T | null> {
+  try {
+    return JSON.parse(String(await $.fs.read(caminho))) as T
+  } catch {
+    return null
+  }
+}
+
+let meuPid = 0
+let ultimaEm = 0 // medição já mostrada nesta sessão
+
+async function medirDeFato($: EngineInterface, pasta: string, antes: Medicao | null): Promise<Medicao> {
+  const comeco = Date.now()
+  const recente = antes !== null && comeco - antes.em < 120000
+  // Continua de onde a última sessão parou: contadores do processador e swap por app.
+  ticksAntes = recente ? antes.ticks : null
+  if (antes !== null) cacheComprimido = new Map(Object.entries(antes.cmprs))
+  const comSwap = (antes?.a.swapUsado ?? 0) >= 50 * 2 ** 20
+  const pedirCmprs = comSwap && comeco - (antes?.cmprsEm ?? 0) >= CMPRS_MS
+  const r = await $.process.run(['/bin/sh', '-c', SCRIPT], {
+    timeoutMs: 15000,
+    env: { TEMP_BIN: `${$.plugin.root}/bin/temperatura`, CMPRS: pedirCmprs ? '1' : '0' },
+  })
+  const a = { ...analisar(r.stdout, await idProprio($)), custoMs: Date.now() - comeco }
+  if (a.ramTotal === 0) throw new Error('medição vazia')
+  const m: Medicao = {
+    em: a.em,
+    a,
+    ticks: ticksAntes,
+    cmprs: Object.fromEntries(cacheComprimido),
+    cmprsEm: pedirCmprs ? comeco : (antes?.cmprsEm ?? 0),
+  }
+  await $.fs.write(`${pasta}/medicao.json`, JSON.stringify(m))
+
+  return m
+}
+
+async function medir($: EngineInterface, forcar = false): Promise<void> {
   if (medindo) return
   medindo = true
   try {
-    const comeco = Date.now()
-    const r = await $.process.run(['/bin/sh', '-c', SCRIPT], {
-      timeoutMs: 15000,
-      env: { TEMP_BIN: `${$.plugin.root}/bin/temperatura`, CMPRS: comSwap && leituras % 5 === 0 ? '1' : '0' },
-    })
-    leituras += 1
-    const a = { ...analisar(r.stdout, await idProprio($)), custoMs: Date.now() - comeco, contexto: await lerContexto($) }
-    void marcarAcabou($, a.sessoes)
-    comSwap = a.swapUsado >= 50 * 2 ** 20
+    const pasta = await pastaDados($)
+    const off = (await lerArquivo<{ ligado?: boolean }>($, `${pasta}/monitor-config.json`))?.ligado === false
+    if ((await read($, desligado)) !== off) await update($, desligado, () => off)
+    if (off) return // desligado pelo botão: não mede nada em nenhuma sessão
+    const arqTrava = `${pasta}/medicao.lock`
+    const eu = await idProprio($)
+    let m = await lerArquivo<Medicao>($, `${pasta}/medicao.json`)
+    const agoraMs = Date.now()
+    const venceu = m === null || agoraMs - m.em >= intervaloPara(m.a.carga, m.a.nucleos, m.a.sessoes.length) - 500
+    if (forcar || venceu) {
+      const trava = await lerArquivo<{ eu: string; em: number }>($, arqTrava)
+      const livre = trava === null || trava.eu === eu || agoraMs - trava.em >= TRAVA_MS
+      if (forcar || livre) {
+        await $.fs.write(arqTrava, JSON.stringify({ eu, em: agoraMs }))
+        // Duas sessões ao mesmo tempo: fica quem escreveu por último na trava.
+        const dono = await lerArquivo<{ eu: string }>($, arqTrava)
+        if (forcar || dono === null || dono.eu === eu) {
+          try {
+            m = await medirDeFato($, pasta, m)
+          } finally {
+            await $.fs.write(arqTrava, JSON.stringify({ eu: '', em: 0 }))
+          }
+        }
+      }
+    }
+    if (m === null || m.em === ultimaEm) return // nada novo: não redesenha
+    ultimaEm = m.em
+    const lida = m.a
+    const a: Amostra = {
+      ...lida,
+      sessoes: lida.sessoes.map(x => ({ ...x, propria: x.pid === meuPid || (eu !== '' && x.sid === eu) })),
+      contexto: await lerContexto($),
+    }
+    void umaPorVez('acabou', () => marcarAcabou($, a.sessoes))
     await update($, agora, () => a)
-    await update($, inicio, atual => atual ?? a)
+    if ((await read($, inicio)) === null) await update($, inicio, atual => atual ?? a)
     await update($, historico, lista => [...lista, a.ramTotal > 0 ? (a.ramUsada / a.ramTotal) * 100 : 0].slice(-PONTOS_HISTORICO))
-    await update($, erro, () => null)
+    if ((await read($, erro)) !== null) await update($, erro, () => null)
   } catch (falha) {
     await update($, erro, () => String(falha instanceof Error ? falha.message : falha))
   } finally {
@@ -420,7 +522,7 @@ async function liberar($: EngineInterface, pid: number): Promise<void> {
   const arq = `"$HOME/.claude/sessions/${pid}.json"`
   await $.process.run(['/bin/sh', '-c', `grep -q '"status":"idle"' ${arq} && kill -TERM ${pid}`])
   await $.clock.sleep(2500)
-  await medir($)
+  await medir($, true)
 }
 
 // ---------- formatação ----------
@@ -550,6 +652,31 @@ function barraSvg(valor: number, cor: string): string {
   )
 }
 
+// Liga ou desliga a medição em todas as sessões (as outras percebem em até 3 s).
+async function ligarTodas($: EngineInterface, sim: boolean): Promise<void> {
+  await $.fs.write(`${await pastaDados($)}/monitor-config.json`, JSON.stringify({ ligado: sim }))
+  await update($, desligado, () => !sim)
+  if (sim) await medir($)
+}
+
+let ligado = false
+/** Começa a mostrar a barra nesta sessão (uma vez só). Nunca abre o painel. */
+function ligar($: EngineInterface): void {
+  if (ligado) {
+    void medir($)
+    return
+  }
+  ligado = true
+  void umaPorVez('pid', async () => {
+    const r = await $.process.run(['/bin/sh', '-c', 'echo $PPID'], { timeoutMs: 10000 })
+    meuPid = Number(r.stdout.trim()) || 0
+  }).then(() => medir($))
+  $.clock.every(INTERVALO_MS, () => medir($))
+  void lerPendSelos($)
+  void lerAcabou($).then(j => publicarAcabou($, j))
+  $.clock.every(10000, () => umaPorVez('selos', () => lerPendSelos($)))
+}
+
 export const register: Register = on => {
   // Você escreveu nesta sessão ou abriu esta sessão: ela não está mais "acabou e não vista".
   on('prompt.submit', async ($, e, next) => {
@@ -564,19 +691,15 @@ export const register: Register = on => {
   })
 
   on('session.start', async ($, e, next) => {
+    // A barra aparece sozinha; o painel lateral só abre no clique em um selo ou com /monitor.
     await $.command.register({ name: 'monitor', description: 'Abre o painel Monitor (RAM, swap, disco, sessões)' })
-    void medir($)
-    $.clock.every(INTERVALO_MS, () => medir($))
-    void lerPendSelos($)
-    void lerAcabou($).then(j => publicarAcabou($, j))
-    $.clock.every(5000, () => lerPendSelos($))
-    void $.ui.open({ id: PAINEL, title: TITULO })
+    ligar($)
 
     return next(e)
   })
 
   on('command.run', { command: 'monitor' }, async $ => {
-    void medir($)
+    await ligarTodas($, true)
     const aberto = await $.ui.open({ id: PAINEL, title: TITULO, focus: true })
 
     return { text: aberto.isPlaced ? 'Painel Monitor aberto.' : 'Esta tela não mostra painéis laterais.' }
@@ -586,11 +709,49 @@ export const register: Register = on => {
   // risco e as sessões do Claude como atalhos — clique troca de sessão.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
+    const off = (await read($, desligado)) === true
     const a = await read($, agora)
-    if (a === null) return next(e)
+    if (a === null && !off) return next(e)
     const elementos = $.ui.resolve(e)
     const { Box, Text, Button } = elementos
     const Svg = 'Svg' in elementos ? elementos.Svg : undefined
+    const pend = await read($, pendSelos)
+    const blocoPend =
+      pend.length > 0 ? (
+        <Box key="pendencias" flexDirection="row" alignItems="center" columnGap="xs">
+          <Text dimColor>│</Text>
+          {pend.map(s =>
+            Svg !== undefined ? (
+              <Box key={`selo-p-${s.id}`} position="relative">
+                <Svg source={seloIconeSvg(s.icone, s.texto, s.cor, s.novo)} alt={s.alt} width={larguraSeloIcone(s.texto)} height={SELO_H} />
+                <Box position="absolute" top={0} left={0}>
+                  <Button key={`btn-p-${s.id}`} plain hover={{ scope: `selo-p-${s.id}` }} onPress={() => $.command.run({ command: 'pendencias' } as never)}>
+                    {/* espaços invisíveis do tamanho do ícone + número: o clique pega o selo inteiro,
+                        não só o ícone (antes clicar no número não fazia nada) */}
+                    <Text size="caption" weight="bold" color={INVISIVEL}>
+                      {`${'\u00a0'.repeat(6)}${s.texto}`}
+                    </Text>
+                  </Button>
+                </Box>
+              </Box>
+            ) : (
+              <Text key={`selo-p-${s.id}`} color={s.cor}>
+                {s.icone === 'lapis' ? '✎' : '🔔'} {s.texto}{s.novo ? ' •' : ''}
+              </Text>
+            ),
+          )}
+        </Box>
+      ) : null
+    if (off || a === null) {
+      return (
+        <Box flexDirection="row" alignItems="center" columnGap="xs">
+          <Button key="ligar-monitor" plain dimColor hover={{ underline: true, scope: 'ligar-monitor' }} onPress={() => ligarTodas($, true)}>
+            <Text size="caption">⏻ ligar monitor</Text>
+          </Button>
+          {blocoPend}
+        </Box>
+      )
+    }
     const ramPct = pct(a.ramUsada, a.ramTotal)
     const discoPct = pct(a.discoTotal - a.discoLivre, a.discoTotal)
     const temp = a.temp !== null && a.temp.cpu !== null ? { cpu: a.temp.cpu, estado: a.temp.estado } : null
@@ -637,7 +798,6 @@ export const register: Register = on => {
     // Pendências do Claude (das memórias): roxo, para não confundir com risco.
     // Ordem: a sessão atual sempre primeiro; as outras na ordem em que foram abertas
     // (fixa, para nada trocar de lugar embaixo do mouse).
-    const pend = await read($, pendSelos)
     const fimSet = new Set(await read($, acabou))
     const outras = [...a.sessoes].sort((x, y) => Number(y.propria) - Number(x.propria) || x.pid - y.pid)
 
@@ -665,31 +825,11 @@ export const register: Register = on => {
             ),
           )}
           {/* Pendências: 📝 do Claude e 🔔 lembretes — clique abre o painel Pendências */}
-          {pend.length > 0 && (
-            <Box key="pendencias" flexDirection="row" alignItems="center" columnGap="xs">
-              <Text dimColor>│</Text>
-              {pend.map(s =>
-                Svg !== undefined ? (
-                  <Box key={`selo-p-${s.id}`} position="relative">
-                    <Svg source={seloIconeSvg(s.icone, s.texto, s.cor, s.novo)} alt={s.alt} width={larguraSeloIcone(s.texto)} height={SELO_H} />
-                    <Box position="absolute" top={0} left={0}>
-                      <Button key={`btn-p-${s.id}`} plain hover={{ scope: `selo-p-${s.id}` }} onPress={() => $.command.run({ command: 'pendencias' } as never)}>
-                        {/* espaços invisíveis do tamanho do ícone + número: o clique pega o selo inteiro,
-                            não só o ícone (antes clicar no número não fazia nada) */}
-                        <Text size="caption" weight="bold" color={INVISIVEL}>
-                          {`${'\u00a0'.repeat(6)}${s.texto}`}
-                        </Text>
-                      </Button>
-                    </Box>
-                  </Box>
-                ) : (
-                  <Text key={`selo-p-${s.id}`} color={s.cor}>
-                    {s.icone === 'lapis' ? '✎' : '🔔'} {s.texto}{s.novo ? ' •' : ''}
-                  </Text>
-                ),
-              )}
-            </Box>
-          )}
+          {blocoPend}
+          {/* Desliga a medição em todas as sessões; a barra vira só "⏻ ligar monitor" */}
+          <Button key="desligar-monitor" plain dimColor hover={{ underline: true, scope: 'desligar-monitor' }} onPress={() => ligarTodas($, false)}>
+            <Text size="caption">⏻ desligar</Text>
+          </Button>
         </Box>
         {/* Linha 2: sessões abertas, juntinhas e alinhadas à esquerda:
             "● Nome – 1,2 GB ✕". Tudo sempre visível (sem mouse por cima). */}
@@ -819,6 +959,17 @@ export const register: Register = on => {
       </Box>
     )
 
+    if ((await read($, desligado)) === true) {
+      return (
+        <Box flexDirection="column" gap="sm">
+          <Text dimColor size={T}>
+            Monitor desligado em todas as sessões: não mede nada.
+          </Text>
+          <Button key="ligar-painel" label="⏻ Ligar monitor" onPress={() => ligarTodas($, true)} />
+        </Box>
+      )
+    }
+
     if (a === null) {
       return (
         <Box flexDirection="column" gap="sm">
@@ -843,10 +994,17 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column">
-        <Text dimColor size={T} wrap="truncate-end">
-          Ao vivo {hora(a.em)}
-          {falha !== null ? ` · erro: ${falha}` : ''}
-        </Text>
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="xs">
+          <Box flexShrink={1} minWidth={0}>
+            <Text dimColor size={T} wrap="truncate-end">
+              Ao vivo {hora(a.em)}
+              {falha !== null ? ` · erro: ${falha}` : ''}
+            </Text>
+          </Box>
+          <Button key="desligar-painel" plain dimColor hover={{ underline: true, scope: 'desligar-painel' }} onPress={() => ligarTodas($, false)}>
+            <Text size={T}>⏻ desligar</Text>
+          </Button>
+        </Box>
 
         {/* Sistema */}
         <Card

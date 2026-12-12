@@ -1,5 +1,6 @@
 export type Sessao = {
   pid: number
+  sid?: string
   id: string
   propria: boolean
   nome: string
@@ -43,6 +44,7 @@ declare module 'claude-code' {
     'monitor-mac': {
       agora: Shaped<Amostra | null>
       acabou: Shaped<string[]>
+      desligado: Shaped<boolean>
       inicio: Shaped<Amostra | null>
       historico: Shaped<number[]>
       erro: Shaped<string | null>

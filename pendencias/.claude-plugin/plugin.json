@@ -1,6 +1,5 @@
 {
   "name": "pendencias",
-  "version": "0.1.0",
   "description": "Painel Pendências: agenda e lembretes do Mac, pendências do Claude, aviso de novidades e /anotar",
   "types": "./types/index.d.ts",
   "license": "MIT"

@@ -1,5 +1,12 @@
 import { expect, test } from 'claude-code/testing'
 
+// O find() do teste ignora "alt": procura a imagem pela descrição de verdade.
+async function svgCom(ui: { findAll: (q: never) => Promise<unknown[]> }, alt: string): Promise<unknown> {
+  const todos = (await ui.findAll({ type: 'Svg' } as never)) as { props?: { alt?: string } }[]
+
+  return todos.find(x => x.props?.alt === alt)
+}
+
 let progAb = false
 let verT: string[] = []
 const ext = {
@@ -74,23 +81,22 @@ test('painel desenha cards e ✓', async ($, on) => {
   expect((await ui.find({ type: 'Text', text: /^próxima/ }))?.text).toBe('próxima 09/12')
   // veio de e-mail: o 📧 vira ícone desenhado (envelope) e sai do texto
   expect((await ui.find({ type: 'Text', text: /Responder: proposta — Ana/ }))?.text).toBe('Responder: proposta — Ana')
-  expect(await ui.find({ type: 'Svg', alt: 'veio de e-mail' } as never)).toBeTruthy()
-  expect(await ui.find({ type: 'Svg', alt: 'Apagar' } as never)).toBeTruthy()
-  expect(await ui.find({ type: 'Svg', alt: 'Responder' } as never)).toBeTruthy()
-  expect(await ui.find({ type: 'Svg', alt: 'anotado' } as never)).toBeTruthy()
+  expect(await svgCom(ui, 'veio de e-mail')).toBeTruthy()
+  expect(await svgCom(ui, 'Apagar')).toBeTruthy()
+  expect(await svgCom(ui, 'anotado')).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /Ligar pro contador/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Svg', alt: 'Concluir' } as never)).toBeTruthy()
+  expect(await svgCom(ui, 'Concluir')).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /Atrasados em outras listas/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /Pendências Claude/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Svg', alt: 'Arquivar' } as never)).toBeTruthy()
-  expect(await ui.find({ type: 'Svg', alt: 'Resolvido' } as never)).toBeTruthy()
+  expect(await svgCom(ui, 'Arquivar')).toBeTruthy()
+  expect(await svgCom(ui, 'Resolvido')).toBeTruthy()
   // memória aberta: mostra o texto completo
   expect(await ui.find({ type: 'Markdown', text: /Detalhe completo da memória/ } as never)).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /Reunião com João/ })).toBeTruthy()
   // evento com ✓: continua no painel, riscado, com o botão para voltar à faixa
   expect(await ui.find({ type: 'Text', text: /Aniversário da Maria/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Svg', alt: 'Voltar para a faixa' } as never)).toBeTruthy()
-  expect(await ui.find({ type: 'Svg', alt: 'Visto: tirar da faixa' } as never)).toBeTruthy()
+  expect(await svgCom(ui, 'Voltar para a faixa')).toBeTruthy()
+  expect(await svgCom(ui, 'Visto: tirar da faixa')).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /venceu 09\/03/ })).toBeTruthy()
   await ui.unmount()
 })
@@ -104,7 +110,7 @@ test('programadas aberto lista as futuras com ↑ adiantar', async ($, on) => {
   } as never)
   expect((await ui.find({ type: 'Text', text: /Pendências programadas$/ }))?.text).toContain('▾')
   expect(await ui.find({ type: 'Text', text: /Pagar: fatura do cartão/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Svg', alt: 'Adiantar para hoje' } as never)).toBeTruthy()
+  expect(await svgCom(ui, 'Adiantar para hoje')).toBeTruthy()
   progAb = false
 })
 

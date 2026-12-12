@@ -141,11 +141,59 @@ async function rodarApp($: EngineInterface, args: string[]): Promise<unknown> {
   return JSON.parse(linhas[linhas.length - 1] ?? '{}')
 }
 
+// Tarefa de relógio: se a anterior ainda não acabou, pula esta vez (nunca empilha). Com o Mac
+// sobrecarregado as tarefas se acumulavam e o Claude Code desligava o mod.
+const ocupadas = new Set<string>()
+async function umaPorVez(nome: string, tarefa: () => Promise<void>): Promise<void> {
+  if (ocupadas.has(nome)) return
+  ocupadas.add(nome)
+  try {
+    await tarefa()
+  } catch {
+    // tenta de novo na próxima volta
+  } finally {
+    ocupadas.delete(nome)
+  }
+}
+
+// Uma leitura só para todas as sessões: quem achar externas.json vencido abre o app de Lembretes
+// e grava; as outras só leem o arquivo (antes cada sessão abria o app a cada minuto).
+const EXTERNAS_MS = 55000
+const TRAVA_EXT_MS = 70000 // mais que o limite do app (60 s)
+// true = esta sessão já está em dia pelo arquivo, ou outra está lendo agora
+async function usarCompartilhada($: EngineInterface): Promise<boolean> {
+  const pasta = await dados($)
+  const c = await lerJson<Externas | null>($, `${pasta}/externas.json`, null)
+  const minha = await read($, externas)
+  if (c !== null && c.em > (minha?.em ?? 0)) {
+    await update($, externas, () => c)
+    await lerAgendaOk($)
+    if (!concluindo) await update($, concluidos, () => [])
+  }
+  if (c !== null && Date.now() - c.em < EXTERNAS_MS) return true
+  const eu = await sessaoId($)
+  const trava = await lerJson($, `${pasta}/externas.lock`, { eu: '', em: 0 })
+  if (trava.eu !== eu && Date.now() - trava.em < TRAVA_EXT_MS) return true
+  await $.fs.write(`${pasta}/externas.lock`, JSON.stringify({ eu, em: Date.now() }))
+  // Duas sessões ao mesmo tempo: fica quem escreveu por último na trava.
+  const dono = await lerJson($, `${pasta}/externas.lock`, { eu, em: 0 })
+
+  return dono.eu !== eu
+}
+
 let lendo = false
-async function lerExternas($: EngineInterface): Promise<void> {
+// compartilhar = leitura de rotina (aceita a de outra sessão). Sem ele, lê na hora: usado depois
+// de concluir, apagar, adiantar ou anotar.
+async function lerExternas($: EngineInterface, compartilhar = false): Promise<void> {
   if (lendo) return
   lendo = true
+  let comTrava = false
   try {
+    if (compartilhar) {
+      if (await usarCompartilhada($)) return
+      comTrava = true
+    }
+    const comeco = Date.now()
     const j = (await rodarApp($, [])) as {
       permissao?: { lembretes?: boolean; agenda?: boolean }
       lembretes?: {
@@ -195,9 +243,10 @@ async function lerExternas($: EngineInterface): Promise<void> {
         inicio: String(ev.inicio ?? ''),
         diaInteiro: ev.diaInteiro === true,
       })),
-      em: Date.now(),
+      em: comeco,
     }
     await update($, externas, () => ext)
+    await $.fs.write(`${await dados($)}/externas.json`, JSON.stringify(ext))
     await lerAgendaOk($)
     // Criados por pedido dele (/anotar, "anota aí") não são novidade: ele já sabe.
     await checarNovos($, 'ext', [
@@ -210,6 +259,13 @@ async function lerExternas($: EngineInterface): Promise<void> {
   } catch {
     // mantém a última leitura boa
   } finally {
+    if (comTrava) {
+      try {
+        await $.fs.write(`${await dados($)}/externas.lock`, JSON.stringify({ eu: '', em: 0 }))
+      } catch {
+        // a trava vence sozinha
+      }
+    }
     lendo = false
   }
 }
@@ -454,9 +510,18 @@ async function checarNovos($: EngineInterface, fonte: string, atuais: Atual[]): 
     const j = await lerJson<Novidades>($, arq, { fontes: [], base: {}, itens: [] })
     const agora = Date.now()
     const semear = !j.fontes.includes(fonte)
+    let mudou = semear
     for (const a of atuais) {
       if (!semear && !(a.k in j.base) && !j.itens.some(x => x.k === a.k)) j.itens.push({ ...a, em: agora, visto: false })
-      j.base[a.k] = agora
+      // a data só serve para a limpeza de 14 dias: basta renovar de 6 em 6 horas
+      if (agora - (j.base[a.k] ?? 0) > 6 * 3600000) {
+        j.base[a.k] = agora
+        mudou = true
+      }
+    }
+    if (!mudou) {
+      await update($, novidades, () => j.itens)
+      return
     }
     if (semear) j.fontes.push(fonte)
     // limpa: chave sumida há 14 dias, aviso visto há 1 dia, no máximo 50 avisos
@@ -518,13 +583,15 @@ async function calcularSelos($: EngineInterface): Promise<Selo[]> {
 }
 
 let ultimoSelos = ''
+let ultimoSelosEm = 0
 async function gravarSelos($: EngineInterface): Promise<void> {
   if ((await read($, externas)) === null && (await read($, claude)) === null) return // ainda lendo
   const selos = await calcularSelos($)
   const txt = JSON.stringify(selos)
   // regrava se mudou ou a cada ~1 min (o Monitor ignora arquivo com mais de 10 min)
-  if (txt === ultimoSelos && Date.now() % 60000 > 5000) return
+  if (txt === ultimoSelos && Date.now() - ultimoSelosEm < 60000) return
   ultimoSelos = txt
+  ultimoSelosEm = Date.now()
   // Um arquivo por projeto (a pasta do projeto em ~/.claude/projects): cada sessão tem a sua
   // memória, e um arquivo só fazia o lápis piscar entre sessões de pastas diferentes.
   await $.fs.write(`${await dados($)}/pendencias-selos-${await projetoSessao($)}.json`, JSON.stringify({ em: Date.now(), selos }))
@@ -586,12 +653,12 @@ export const register: Register = on => {
       },
       isDeferred: false,
     })
-    void lerExternas($)
-    void lerClaude($)
-    $.clock.every(60000, () => lerExternas($))
-    $.clock.every(60000, () => lerClaude($))
-    $.clock.every(5000, () => update($, giro, n => (n + 1) % 1000))
-    $.clock.every(5000, () => gravarSelos($))
+    void lerExternas($, true)
+    void umaPorVez('claude', () => lerClaude($))
+    $.clock.every(60000, () => lerExternas($, true))
+    $.clock.every(60000, () => umaPorVez('claude', () => lerClaude($)))
+    $.clock.every(10000, () => umaPorVez('giro', async () => void (await update($, giro, n => (n + 1) % 1000))))
+    $.clock.every(10000, () => umaPorVez('selos', () => gravarSelos($)))
 
     return next(e)
   })

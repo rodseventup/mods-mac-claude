@@ -1,6 +1,5 @@
 {
   "name": "monitor-mac",
-  "version": "0.1.0",
   "description": "Barra e painel com RAM, swap, disco, temperatura, apps que mais consomem e as sessões do Claude abertas",
   "types": "./types/index.d.ts",
   "license": "MIT"

@@ -33,10 +33,22 @@ Funcionam juntos ou separados.
 
 Responda `y` para adicionar o catálogo e Enter para instalar para o seu usuário.
 
+### Atualizar
+
+No terminal, um comando por vez (no app, dá para atualizar em **+** › **Plugins**):
+
+```
+claude plugin marketplace update mods-mac
+claude plugin update monitor-mac@mods-mac
+claude plugin update pendencias@mods-mac
+```
+
+Depois abra uma sessão nova: as que já estavam abertas seguem na versão antiga.
+
 ## Como usar
 
 Tudo aparece na **barra acima da caixa de mensagem** e em **painéis na lateral direita** do app.
-Os painéis abrem com um clique na barra ou com `/monitor` e `/pendencias`.
+Os painéis **nunca abrem sozinhos**: só com um clique na barra ou com `/monitor` e `/pendencias`.
 
 ### Linha 1: selos do Mac
 
@@ -55,6 +67,12 @@ Os painéis abrem com um clique na barra ou com `/monitor` e `/pendencias`.
 
 **Cores dos selos do Mac** (temperatura, CPU, RAM, SWP, SSD): vão do **verde** (tranquilo) ao **amarelo** (atenção) e ao **vermelho** (crítico).
 Um **pontinho laranja** no 🔔 ou no ✎ quer dizer que chegou coisa nova que você ainda não viu.
+
+**⏻ desligar** (no fim da linha e no painel Monitor): para de medir o Mac em **todas** as sessões. A barra
+vira só **⏻ ligar monitor** (os selos 🔔 e ✎ continuam); clique nele, ou use `/monitor`, para voltar.
+
+**Muitas sessões abertas?** Só uma mede e as outras leem o resultado. A leitura sai a cada 3 segundos e
+fica mais espaçada (até 30) quando há muitas sessões ou o Mac está sobrecarregado.
 
 ### Linha 2: sessões do Claude abertas
 
@@ -81,7 +99,7 @@ Um **pontinho laranja** no 🔔 ou no ✎ quer dizer que chegou coisa nova que v
 Quando aparece um lembrete ou compromisso novo, surge uma linha laranja "🆕 Novo: …".
 Ela **fica até você clicar ✓ visto** (ou clicar nela, que também abre o painel Pendências).
 
-Logo abaixo, um aviso vai **girando** a cada 5 segundos com o que é para hoje e os atrasados.
+Logo abaixo, um aviso vai **girando** a cada 10 segundos com o que é para hoje e os atrasados.
 
 ### Painel Monitor
 
