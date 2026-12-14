@@ -19,31 +19,80 @@ Dois mods para o Claude Code no Mac (app Claude, aba Code, ou `claude` no termin
 
 Funcionam juntos ou separados.
 
-## Instalar
+## Instalar do zero (uns 3 minutos)
 
-**No app Claude (aba Code):** clique no **+** ao lado da caixa de mensagem › **Plugins** ›
-**Add marketplace**, cole `rodseventup/mods-mac-claude` e depois **Add plugin** em cada um dos dois.
+**Antes:** Mac com macOS 14 ou mais novo e o Claude atualizado (o app, na aba **Code**, ou o `claude` no terminal).
+Não precisa de conta no GitHub nem de chave.
 
-**No terminal**, dentro do `claude`:
+Escolha **um** dos dois jeitos.
+
+### Jeito 1: pelo app
+
+1. Na aba **Code**, clique no **+** ao lado da caixa de mensagem › **Plugins** › **Add marketplace**.
+2. Cole `rodseventup/mods-mac-claude` e confirme.
+3. Clique em **Add plugin** no **monitor-mac** e depois no **pendencias**.
+4. **Abra uma sessão nova.** As que já estavam abertas não mostram a barra.
+
+### Jeito 2: pelo Terminal
+
+Cole um comando por vez:
 
 ```
-/plugin install monitor-mac --marketplace rodseventup/mods-mac-claude
-/plugin install pendencias --marketplace rodseventup/mods-mac-claude
+claude plugin marketplace add rodseventup/mods-mac-claude
+```
+```
+claude plugin install monitor-mac@mods-mac
+```
+```
+claude plugin install pendencias@mods-mac
 ```
 
-Responda `y` para adicionar o catálogo e Enter para instalar para o seu usuário.
+Depois **abra uma sessão nova** do Claude.
+
+### Na primeira vez
+
+1. O macOS pede permissão para **Lembretes** e **Calendários**, em nome de "Monitor Mac": clique em
+   **Permitir**. Sem isso, o painel Pendências abre vazio.
+2. Deu certo quando aparecer a barra com `CPU`, `RAM` e `SSD` logo acima da caixa de mensagem.
+3. Peça ao Claude: *"anota aí: testar os mods hoje"*. Isso cria a lista **Pendências** no app Lembretes, e o
+   item aparece no painel (clique no 🔔 ou digite `/pendencias`).
+
+Nada sai do seu Mac: tudo é lido localmente, e os dados ficam em `~/Library/Application Support/Monitor Mac`.
+
+### Se algo não aparecer
+
+| O que aconteceu | O que fazer |
+|---|---|
+| A barra não aparece | Abra uma sessão **nova** e digite `/monitor`. Se ainda não vier, atualize o Claude. |
+| Só aparece um **⏻** no canto | O monitor está desligado: clique no ⏻. |
+| Só aparecem os selos, sem as sessões | A barra está recolhida: clique na seta para cima, à direita. |
+| O painel Pendências está vazio | Libere em Ajustes do Sistema › Privacidade e Segurança › **Lembretes** e **Calendários**. |
+| O Mac pede para instalar as "ferramentas de desenvolvedor" | Aceite (é o `git`, da Apple) e repita a instalação. |
 
 ### Atualizar
 
-No terminal, um comando por vez (no app, dá para atualizar em **+** › **Plugins**):
-
 ```
 claude plugin marketplace update mods-mac
+```
+```
 claude plugin update monitor-mac@mods-mac
+```
+```
 claude plugin update pendencias@mods-mac
 ```
 
-Depois abra uma sessão nova: as que já estavam abertas seguem na versão antiga.
+Depois abra uma sessão nova.
+
+### Desinstalar
+
+```
+claude plugin uninstall monitor-mac@mods-mac
+```
+```
+claude plugin uninstall pendencias@mods-mac
+```
+
+Seus lembretes continuam no app Lembretes.
 
 ## Como usar
 
@@ -141,15 +190,6 @@ O lembrete vai para a lista **Pendências** do app Lembretes: aparece no painel 
 
 **Atalho sem passar pelo Claude:** `/anotar o que fazer [hoje | amanhã | dd/mm]`.
 Ex.: `/anotar ligar pro contador amanhã`. Anota na hora, sem gastar uma resposta do Claude.
-
-## Primeira vez
-
-- O Pendências pede permissão para **Lembretes** e **Calendários** (janela do macOS em nome de
-  "Monitor Mac"). Sem permissão o painel abre, mas vazio. Para liberar depois:
-  Ajustes do Sistema › Privacidade e Segurança › Lembretes / Calendários.
-- A lista "Pendências" do app Lembretes é criada na primeira anotação.
-- Nada sai do seu Mac: tudo é lido localmente (os dados ficam em
-  `~/Library/Application Support/Monitor Mac`).
 
 ## Personalizar do seu jeito
 
