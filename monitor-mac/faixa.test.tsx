@@ -18,7 +18,10 @@ const amostra = {
   ],
 }
 
+// Versão em que Svg dentro de Button já é aceito. Motor antigo: o teste roda com a seta em texto.
+const versao = '2.1.345'
 test('faixa desenha', async ($, on) => {
+  on('session.version', () => ({ value: { version: versao } }) as never)
   on('state.get', (_, e) => {
     const k = JSON.stringify(e)
     const v = k.includes('agora') || k.includes('inicio') ? { shape: 'amostra-7', value: amostra } : k.includes('historico') ? { shape: 'historico-1', value: [] } : k.includes('acabou') ? { shape: 'acabou-1', value: ['local_a', 'local_b'] } : k.includes('pendSelos') ? { shape: 'pendselos-3', value: [{ id: 'claude', texto: '3', icone: 'lapis', cor: '#8b6fd6', alt: '3 pendências do Claude', novo: false }, { id: 'avisos', texto: '12', icone: 'sino', cor: '#ff9f0a', alt: '12 pendências (lista Pendências, atrasados e de hoje)', novo: true }] } : { shape: 'erro-1', value: null }
@@ -37,10 +40,17 @@ test('faixa desenha', async ($, on) => {
     // selos de Pendências (ícone + número) na linha de cima
     if (surface === 'desktop') expect(await svgCom(ui, '12 pendências (lista Pendências, atrasados e de hoje)')).toBeTruthy()
     if (surface === 'desktop') expect(await svgCom(ui, '3 pendências do Claude')).toBeTruthy()
-    else expect(await ui.find({ type: "Text", text: /^\s*12$/ })).toBeTruthy()
+    else expect(await ui.find({ type: 'Text', text: /^🔔 12/ })).toBeTruthy()
     if (surface === 'desktop') expect(selo?.props?.alt).toBe('Contexto usado desta sessão: 34%')
     if (surface === 'desktop') expect(await svgCom(ui, 'Processador em uso 23%')).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: /⏻ desligar/ })).toBeTruthy()
+    if (surface === 'desktop') {
+      expect(await svgCom(ui, 'Recolher: só os selos')).toBeTruthy()
+      expect(await svgCom(ui, 'Desligar o monitor')).toBeTruthy()
+    } else {
+      // no terminal não existe Svg: tudo tem de aparecer em texto
+      expect(await ui.find({ type: 'Text', text: /^CPU 23%$/ })).toBeTruthy()
+      expect(await ui.find({ type: 'Text', text: /^\s∨\s$/ })).toBeTruthy()
+    }
     console.log(surface, 'texto:', t?.text ?? '(nada)')
     expect(t).toBeTruthy()
     // sessão que acabou de trabalhar e não foi aberta: nome em verde
@@ -90,7 +100,7 @@ test('desligado: a barra vira só o botão de ligar e os selos de pendências', 
     plugin: 'monitor-mac', component: 'AbovePrompt', surface: 'desktop',
     props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 9 }, view: {} },
   } as never)
-  expect(await faixa.find({ type: 'Text', text: /ligar monitor/ })).toBeTruthy()
+  expect(await faixa.find({ type: 'Text', text: /^\s⏻\s$/ })).toBeTruthy()
   expect(await svgCom(faixa, '12 pendências')).toBeTruthy()
   expect(await svgCom(faixa, 'Processador em uso 23%')).toBeFalsy()
   await faixa.unmount()
@@ -151,3 +161,64 @@ for (const [nome, c, esperado] of CASOS) {
     await ui.unmount()
   })
 }
+
+test('∨ recolhe: só os selos; ∧ abre de novo; guarda para as outras sessões', async ($, on) => {
+  on('session.version', () => ({ value: { version: versao } }) as never)
+  const gravado = new Map<string, string>()
+  on('state.get', (_, e, next) => {
+    const k = JSON.stringify(e)
+    if (k.includes('minimizado') || k.includes('desligado')) return next(e) // estes mudam de verdade
+    const v = k.includes('agora') || k.includes('inicio') ? { shape: 'amostra-7', value: amostra } : k.includes('historico') ? { shape: 'historico-1', value: [] } : k.includes('pendSelos') ? { shape: 'pendselos-3', value: [{ id: 'avisos', texto: '12', icone: 'sino', cor: '#ff9f0a', alt: '12 pendências', novo: false }] } : { shape: 'erro-1', value: null }
+
+    return { value: { value: v, version: 1 } }
+  })
+  on('session.info', () => ({ value: { transcriptPath: '/Users/x/.claude/projects/p/minha-sessao.jsonl' } }) as never)
+  on('fs.read', (_, e) => {
+    const t = gravado.get(e.path.split('/').pop() ?? '')
+    if (t === undefined) throw new Error('não existe')
+    return { value: t } as never
+  })
+  on('fs.write', (_, e) => {
+    gravado.set(e.path.split('/').pop() ?? '', String((e as { text?: string }).text ?? ''))
+    return { value: undefined } as never
+  })
+  const ui = await $.ui.mount({
+    plugin: 'monitor-mac', component: 'AbovePrompt', surface: 'desktop',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 9 }, view: {} },
+  } as never)
+  const sessoes = () => ui.find({ type: 'Text', text: / – .+ GB/ })
+  expect(await sessoes()).toBeTruthy()
+  await ui.press({ key: 'minimizar-monitor' } as never)
+  expect(await sessoes()).toBeFalsy()
+  expect(await svgCom(ui, 'Processador em uso 23%')).toBeTruthy()
+  expect(await svgCom(ui, '12 pendências')).toBeTruthy()
+  expect(await svgCom(ui, 'Abrir a barra')).toBeTruthy()
+  expect(JSON.parse(gravado.get('monitor-config.json') ?? '{}').minimizado).toBe(true)
+  // ∧ abre de volta
+  await ui.press({ key: 'minimizar-monitor' } as never)
+  expect(await sessoes()).toBeTruthy()
+  expect(JSON.parse(gravado.get('monitor-config.json') ?? '{}').minimizado).toBe(false)
+  await ui.press({ key: 'minimizar-monitor' } as never)
+  await ui.press({ key: 'desligar-monitor' } as never)
+  expect(await svgCom(ui, 'Processador em uso 23%')).toBeFalsy()
+  expect(await svgCom(ui, 'Ligar o monitor')).toBeTruthy()
+  // desligar não perde o "minimizado": ao religar volta como estava
+  expect(JSON.parse(gravado.get('monitor-config.json') ?? '{}')).toEqual({ minimizado: true, ligado: false })
+  await ui.unmount()
+})
+
+test('motor antigo: a barra aparece com a seta em texto', async ($, on) => {
+  on('session.version', () => ({ value: { version: '2.1.327' } }) as never)
+  on('state.get', (_, e) => {
+    const k = JSON.stringify(e)
+
+    return { value: { value: k.includes('agora') ? { shape: 'amostra-7', value: amostra } : { shape: 'erro-1', value: null }, version: 1 } }
+  })
+  const ui = await $.ui.mount({
+    plugin: 'monitor-mac', component: 'AbovePrompt', surface: 'desktop',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 9 }, view: {} },
+  } as never)
+  expect(await svgCom(ui, 'Processador em uso 23%')).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^\s∨\s$/ })).toBeTruthy()
+  await ui.unmount()
+})

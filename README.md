@@ -68,8 +68,12 @@ Os painéis **nunca abrem sozinhos**: só com um clique na barra ou com `/monito
 **Cores dos selos do Mac** (temperatura, CPU, RAM, SWP, SSD): vão do **verde** (tranquilo) ao **amarelo** (atenção) e ao **vermelho** (crítico).
 Um **pontinho laranja** no 🔔 ou no ✎ quer dizer que chegou coisa nova que você ainda não viu.
 
-**⏻ desligar** (no fim da linha e no painel Monitor): para de medir o Mac em **todas** as sessões. A barra
-vira só **⏻ ligar monitor** (os selos 🔔 e ✎ continuam); clique nele, ou use `/monitor`, para voltar.
+**Botões no canto direito** (valem para **todas** as sessões):
+
+- **seta para baixo**: recolhe a barra e deixa só os selos (somem a linha das sessões, o aviso que gira e o
+  "🆕 Novo"; o pontinho laranja no 🔔 continua avisando). Vira **seta para cima**, que abre de novo.
+- **×**: desliga, ou seja, para de medir o Mac. Sobra um **⏻** (e os selos 🔔 e ✎); clique nele, ou use
+  `/monitor`, para voltar. No painel Monitor, é o **⏻ desligar**.
 
 **Muitas sessões abertas?** Só uma mede e as outras leem o resultado. A leitura sai a cada 3 segundos e
 fica mais espaçada (até 30) quando há muitas sessões ou o Mac está sobrecarregado.

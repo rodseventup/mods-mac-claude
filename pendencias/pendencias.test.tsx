@@ -9,6 +9,7 @@ async function svgCom(ui: { findAll: (q: never) => Promise<unknown[]> }, alt: st
 
 let progAb = false
 let verT: string[] = []
+let semAv = false
 const ext = {
   permitido: true,
   em: 0,
@@ -31,6 +32,8 @@ function estado(on: Parameters<Parameters<typeof test>[1]>[1]) {
       ? { shape: 'ext-2', value: ext }
       : k.includes('claude')
         ? { shape: 'pend-1', value: [{ titulo: 'Cobrança inadimplentes', motivo: 'faltam os 2 testes manuais', arquivo: 'project_cobranca.md' }] }
+        : k.includes('semAviso')
+        ? { shape: 'semav-1', value: semAv }
         : k.includes('verTudo')
         ? { shape: 'vertudo-1', value: verT }
         : k.includes('progAberto')
@@ -145,4 +148,15 @@ test('"+N lembretes sem atraso ▸" mostra os de outras listas', async ($, on) =
   expect((await ui.find({ type: 'Text', text: /Renovar seguro/ }))?.text).toBe('Lembretes: Renovar seguro do carro')
   verT = []
   ext.lembretes.pop()
+})
+
+test('barra minimizada: aviso girando e "Novo" somem', async ($, on) => {
+  estado(on)
+  semAv = true
+  const ui = await $.ui.mount({
+    plugin: 'pendencias', component: 'AbovePrompt', surface: 'desktop',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 9 }, view: {} },
+  } as never).catch(() => null) // não desenhou nada: é o esperado
+  expect(ui === null ? null : await ui.find({ type: 'Text', text: /Ligar pro contador|Novo:/ })).toBeFalsy()
+  semAv = false
 })

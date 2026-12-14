@@ -44,6 +44,9 @@ async function lerPendSelos($: EngineInterface): Promise<void> {
 }
 // Botão "desligar": vale para todas as sessões (arquivo monitor-config.json)
 const desligado = atom({ plugin: 'monitor-mac', key: 'desligado' } as const, false, { shape: 'desl-1' })
+// Botão ∨: a barra mostra só os selos (some a linha das sessões e o aviso do mod pendencias)
+const minimizado = atom({ plugin: 'monitor-mac', key: 'minimizado' } as const, false, { shape: 'mini-1' })
+type Config = { ligado?: boolean; minimizado?: boolean }
 const erro = atom({ plugin: 'monitor-mac', key: 'erro' } as const, null, {
   shape: 'erro-1',
 })
@@ -471,8 +474,11 @@ async function medir($: EngineInterface, forcar = false): Promise<void> {
   medindo = true
   try {
     const pasta = await pastaDados($)
-    const off = (await lerArquivo<{ ligado?: boolean }>($, `${pasta}/monitor-config.json`))?.ligado === false
+    const config = await lerArquivo<Config>($, `${pasta}/monitor-config.json`)
+    const off = config?.ligado === false
+    const mini = config?.minimizado === true
     if ((await read($, desligado)) !== off) await update($, desligado, () => off)
+    if ((await read($, minimizado)) !== mini) await update($, minimizado, () => mini)
     if (off) return // desligado pelo botão: não mede nada em nenhuma sessão
     const arqTrava = `${pasta}/medicao.lock`
     const eu = await idProprio($)
@@ -654,10 +660,42 @@ function barraSvg(valor: number, cor: string): string {
 
 // Liga ou desliga a medição em todas as sessões (as outras percebem em até 3 s).
 async function ligarTodas($: EngineInterface, sim: boolean): Promise<void> {
-  await $.fs.write(`${await pastaDados($)}/monitor-config.json`, JSON.stringify({ ligado: sim }))
+  const arq = `${await pastaDados($)}/monitor-config.json`
+  await $.fs.write(arq, JSON.stringify({ ...(await lerArquivo<Config>($, arq)), ligado: sim }))
   await update($, desligado, () => !sim)
   if (sim) await medir($)
 }
+// Minimiza ou restaura a barra em todas as sessões. Continua medindo.
+async function minimizarTodas($: EngineInterface, sim: boolean): Promise<void> {
+  const arq = `${await pastaDados($)}/monitor-config.json`
+  await $.fs.write(arq, JSON.stringify({ ...(await lerArquivo<Config>($, arq)), minimizado: sim }))
+  await update($, minimizado, () => sim)
+}
+
+// Svg dentro de Button só é aceito a partir do Claude Code 2.1.345 (2.1.327 recusa e a barra inteira some).
+let comDesenho: boolean | undefined
+async function botaoComDesenho($: EngineInterface): Promise<boolean> {
+  if (comDesenho === undefined) {
+    try {
+      const m = (await $.session.version()).version.match(/(\d+)\.(\d+)\.(\d+)/)
+      const [a = 0, b = 0, c = 0] = (m?.slice(1) ?? []).map(Number)
+      comDesenho = a > 2 || (a === 2 && (b > 1 || (b === 1 && c >= 345)))
+    } catch {
+      comDesenho = false
+    }
+  }
+
+  return comDesenho
+}
+// Círculo com a seta fina (um ">" deitado; para baixo recolhe, para cima abre) ou o ×, no centro.
+const ICONE_JANELA = {
+  recolher: { d: 'M5.8 7.6 L9 10.8 L12.2 7.6', texto: '∨', alt: 'Recolher: só os selos' },
+  abrir: { d: 'M5.8 10.4 L9 7.2 L12.2 10.4', texto: '∧', alt: 'Abrir a barra' },
+  ligar: { d: 'M9 5 V8.6 M6.6 6.4 A3.9 3.9 0 1 0 11.4 6.4', texto: '⏻', alt: 'Ligar o monitor' },
+  fechar: { d: 'M6.2 6.2 L11.8 11.8 M11.8 6.2 L6.2 11.8', texto: '×', alt: 'Desligar o monitor' },
+} as const
+const iconeJanelaSvg = (qual: keyof typeof ICONE_JANELA) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" width="18" height="18"><circle cx="9" cy="9" r="8.5" fill="#8a8a8a" fill-opacity="0.22"/><path d="${ICONE_JANELA[qual].d}" fill="none" stroke="#a8a8a8" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`
 
 let ligado = false
 /** Começa a mostrar a barra nesta sessão (uma vez só). Nunca abre o painel. */
@@ -710,11 +748,12 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const off = (await read($, desligado)) === true
+    const mini = (await read($, minimizado)) === true
     const a = await read($, agora)
     if (a === null && !off) return next(e)
     const elementos = $.ui.resolve(e)
     const { Box, Text, Button } = elementos
-    const Svg = 'Svg' in elementos ? elementos.Svg : undefined
+    const Svg = e.surface !== 'terminal' && 'Svg' in elementos ? elementos.Svg : undefined // o terminal não desenha Svg: usa texto
     const pend = await read($, pendSelos)
     const blocoPend =
       pend.length > 0 ? (
@@ -742,12 +781,26 @@ export const register: Register = on => {
           )}
         </Box>
       ) : null
+    // App: o botão É o círculo desenhado. Com Svg dentro, o app tira a altura e as margens próprias do
+    // botão, e a área do clique fica do tamanho do círculo. Motor antigo recusa isso: lá vai em texto.
+    const circulo = Svg !== undefined && (await botaoComDesenho($))
+    const BotaoJanela = (p: { chave: string; icone: keyof typeof ICONE_JANELA; acao: () => unknown }) => {
+      const ic = ICONE_JANELA[p.icone]
+
+      return circulo && Svg !== undefined ? (
+        <Button key={p.chave} plain label={ic.alt} onPress={() => p.acao()}>
+          <Svg source={iconeJanelaSvg(p.icone)} alt={ic.alt} width={18} height={18} />
+        </Button>
+      ) : (
+        <Button key={p.chave} plain dimColor hover={{ scope: p.chave }} onPress={() => p.acao()}>
+          <Text size="footnote">{`\u00a0${ic.texto}\u00a0`}</Text>
+        </Button>
+      )
+    }
     if (off || a === null) {
       return (
         <Box flexDirection="row" alignItems="center" columnGap="xs">
-          <Button key="ligar-monitor" plain dimColor hover={{ underline: true, scope: 'ligar-monitor' }} onPress={() => ligarTodas($, true)}>
-            <Text size="caption">⏻ ligar monitor</Text>
-          </Button>
+          <BotaoJanela chave="ligar-monitor" icone="ligar" acao={() => ligarTodas($, true)} />
           {blocoPend}
         </Box>
       )
@@ -803,8 +856,9 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" rowGap="xs">
-        {/* Linha 1: selos (por assunto; hoje só o Mac) */}
-        <Box flexDirection="row" alignItems="center" flexWrap="wrap" columnGap="xs" rowGap="xs">
+        {/* Linha 1: selos à esquerda (quebram de linha se faltar espaço); ∨ e ✕ no canto direito */}
+        <Box flexDirection="row" justifyContent="space-between" alignItems="flex-start" columnGap="sm">
+        <Box flexDirection="row" alignItems="center" flexWrap="wrap" columnGap="xs" rowGap="xs" flexGrow={1} flexShrink={1} minWidth={0}>
           {selos.map(s =>
             Svg !== undefined ? (
               // O selo é desenho (não clica); um botão invisível por cima recebe o clique.
@@ -826,14 +880,16 @@ export const register: Register = on => {
           )}
           {/* Pendências: 📝 do Claude e 🔔 lembretes — clique abre o painel Pendências */}
           {blocoPend}
-          {/* Desliga a medição em todas as sessões; a barra vira só "⏻ ligar monitor" */}
-          <Button key="desligar-monitor" plain dimColor hover={{ underline: true, scope: 'desligar-monitor' }} onPress={() => ligarTodas($, false)}>
-            <Text size="caption">⏻ desligar</Text>
-          </Button>
+        </Box>
+          {/* ∨ recolhe (ficam só os selos), ∧ abre de novo e ✕ desliga em todas as sessões (a barra vira só ⏻). */}
+          <Box key="janela" flexDirection="row" alignItems="center" columnGap="xs" flexShrink={0}>
+            <BotaoJanela chave="minimizar-monitor" icone={mini ? 'abrir' : 'recolher'} acao={() => minimizarTodas($, !mini)} />
+            <BotaoJanela chave="desligar-monitor" icone="fechar" acao={() => ligarTodas($, false)} />
+          </Box>
         </Box>
         {/* Linha 2: sessões abertas, juntinhas e alinhadas à esquerda:
             "● Nome – 1,2 GB ✕". Tudo sempre visível (sem mouse por cima). */}
-        {outras.length > 0 && (
+        {!mini && outras.length > 0 && (
           <Box flexDirection="row" alignItems="center" flexWrap="wrap" columnGap="sm" rowGap="xs">
             {outras.map(x => {
               const st = estado(x.status)
@@ -886,7 +942,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PAINEL }, async ($, e) => {
     const elementos = $.ui.resolve(e)
     const { Box, Text, Button } = elementos
-    const Svg = 'Svg' in elementos ? elementos.Svg : undefined
+    const Svg = e.surface !== 'terminal' && 'Svg' in elementos ? elementos.Svg : undefined // o terminal não desenha Svg: usa texto
 
     const a = await read($, agora)
     const base = await read($, inicio)

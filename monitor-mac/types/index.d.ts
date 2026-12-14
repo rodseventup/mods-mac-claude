@@ -45,6 +45,7 @@ declare module 'claude-code' {
       agora: Shaped<Amostra | null>
       acabou: Shaped<string[]>
       desligado: Shaped<boolean>
+      minimizado: Shaped<boolean>
       inicio: Shaped<Amostra | null>
       historico: Shaped<number[]>
       erro: Shaped<string | null>

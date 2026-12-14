@@ -28,6 +28,14 @@ const agendaOk = atom({ plugin: 'pendencias', key: 'agendaOk' } as const, [], { 
 // Cards com "+N" clicado: mostram a lista inteira até clicar em "mostrar menos"
 const verTudo = atom({ plugin: 'pendencias', key: 'verTudo' } as const, [], { shape: 'vertudo-1' })
 const progAberto = atom({ plugin: 'pendencias', key: 'progAberto' } as const, false, { shape: 'progab-1' })
+// Barra do Monitor recolhida (∨) ou desligada (✕): o aviso girando e o "🆕 Novo" somem junto.
+// O ponto laranja no 🔔 continua avisando do que é novo.
+const semAviso = atom({ plugin: 'pendencias', key: 'semAviso' } as const, false, { shape: 'semav-1' })
+async function lerJanela($: EngineInterface): Promise<void> {
+  const c = await lerJson<{ ligado?: boolean; minimizado?: boolean }>($, `${await dados($)}/monitor-config.json`, {})
+  const some = c.minimizado === true || c.ligado === false
+  if ((await read($, semAviso)) !== some) await update($, semAviso, () => some)
+}
 const chaveEv = (ev: { titulo: string; inicio: string }) => `${ev.titulo}|${ev.inicio}`
 // Código curto da chave para key/scope da UI (escopo de hover aceita no máximo 64 caracteres)
 const curto = (texto: string) => {
@@ -89,7 +97,7 @@ const tinta = (hex: string, a: number) => {
 
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`
 }
-// Borda de destaque: a cor do card misturada com branco (como no painel Business)
+// Borda de destaque: a cor do card misturada com branco
 const clarear = (hex: string, f: number) => {
   const n = parseInt(hex.slice(1), 16)
   const mix = (c: number) => Math.round(c + (255 - c) * f)
@@ -657,6 +665,8 @@ export const register: Register = on => {
     void umaPorVez('claude', () => lerClaude($))
     $.clock.every(60000, () => lerExternas($, true))
     $.clock.every(60000, () => umaPorVez('claude', () => lerClaude($)))
+    void umaPorVez('janela', () => lerJanela($))
+    $.clock.every(3000, () => umaPorVez('janela', () => lerJanela($)))
     $.clock.every(10000, () => umaPorVez('giro', async () => void (await update($, giro, n => (n + 1) % 1000))))
     $.clock.every(10000, () => umaPorVez('selos', () => gravarSelos($)))
 
@@ -679,13 +689,13 @@ export const register: Register = on => {
 
   // ---------- faixa: [📝 7] [🔔 9]  aviso girando ----------
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e)
+    if (e.props.hasSurvey || (await read($, semAviso)) === true) return next(e)
     const ext = await visiveis($)
     const cla = await read($, claude)
     const okAgenda = new Set(await read($, agendaOk))
     const elementos = $.ui.resolve(e)
     const { Box, Text, Button } = elementos
-    const Svg = 'Svg' in elementos ? elementos.Svg : undefined
+    const Svg = e.surface !== 'terminal' && 'Svg' in elementos ? elementos.Svg : undefined // o terminal não desenha Svg: usa texto
     const abrir = () => $.ui.open({ id: PAINEL, title: TITULO, focus: true })
 
     const caixa = ext?.lembretes.filter(r => r.lista === LISTA && paraHoje(r)) ?? []
@@ -745,7 +755,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PAINEL }, async ($, e) => {
     const elementos = $.ui.resolve(e)
     const { Box, Text, Button } = elementos
-    const Svg = 'Svg' in elementos ? elementos.Svg : undefined
+    const Svg = e.surface !== 'terminal' && 'Svg' in elementos ? elementos.Svg : undefined // o terminal não desenha Svg: usa texto
     const Markdown = 'Markdown' in elementos ? elementos.Markdown : undefined
     const memAberta = await read($, aberta)
     const progAbertoP = await read($, progAberto)
