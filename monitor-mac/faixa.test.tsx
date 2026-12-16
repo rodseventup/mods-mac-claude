@@ -112,56 +112,6 @@ test('desligado: a barra vira só o botão de ligar e os selos de pendências', 
   await painel.unmount()
 })
 
-// Uma medição só para todas as sessões: conta quantas vezes o script de medição roda de verdade.
-const CASOS: [string, { medicaoHa: number | null; travaHa: number | null; ligado: boolean; carga?: number }, number][] = [
-  ['outra sessão mediu há 1 s: só lê o arquivo', { medicaoHa: 1000, travaHa: null, ligado: true }, 0],
-  ['medição vencida: esta sessão mede', { medicaoHa: 60000, travaHa: null, ligado: true }, 1],
-  ['nunca mediu: esta sessão mede', { medicaoHa: null, travaHa: null, ligado: true }, 1],
-  ['vencida, mas outra sessão está medindo agora: espera', { medicaoHa: 60000, travaHa: 1000, ligado: true }, 0],
-  ['trava velha (a sessão fechou no meio): assume', { medicaoHa: 60000, travaHa: 30000, ligado: true }, 1],
-  ['Mac sobrecarregado: medição de 15 s ainda vale', { medicaoHa: 15000, travaHa: null, ligado: true, carga: 80 }, 0],
-  ['desligado pelo botão: não mede', { medicaoHa: null, travaHa: null, ligado: false }, 0],
-]
-for (const [nome, c, esperado] of CASOS) {
-  test(`medição compartilhada — ${nome}`, async ($, on) => {
-    let medicoes = 0
-    const arquivos = new Map<string, string>()
-    arquivos.set('monitor-config.json', JSON.stringify({ ligado: c.ligado }))
-    if (c.medicaoHa !== null) {
-      const em = Date.now() - c.medicaoHa
-      arquivos.set('medicao.json', JSON.stringify({ em, a: { ...amostra, em, carga: c.carga ?? 3.9 }, ticks: null, cmprs: {}, cmprsEm: 0 }))
-    }
-    if (c.travaHa !== null) arquivos.set('medicao.lock', JSON.stringify({ eu: 'outra-sessao', em: Date.now() - c.travaHa }))
-    const nomeArq = (p: string) => p.split('/').pop() ?? ''
-    on('fs.read', (_, e) => {
-      const t = arquivos.get(nomeArq(e.path))
-      if (t === undefined) throw new Error('não existe')
-      return { value: t } as never
-    })
-    on('fs.write', (_, e) => {
-      arquivos.set(nomeArq(e.path), String((e as { text?: string }).text ?? ''))
-      return { value: undefined } as never
-    })
-    on('session.info', () => ({ value: { transcriptPath: '/Users/x/.claude/projects/p/minha-sessao.jsonl' } }) as never)
-    on('process.run', (_, e) => {
-      const cmd = e.argv.join(' ')
-      if (cmd.includes('@@MEM')) medicoes += 1
-      return { value: { exitCode: 0, stdout: '@@MEM\n17179869184\n1\n@@PS\n1 0 100 0.1 /sbin/launchd\n', stderr: '' } } as never
-    })
-    const ui = await $.ui.mount({
-      plugin: 'monitor-mac', component: 'Pane', requestId: 'monitor-mac', surface: 'desktop',
-      props: { title: 'Monitor', isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
-    } as never)
-    await ui.press({ key: 'medir' } as never)
-    expect(medicoes).toBe(esperado)
-    // sem erro na tela: o zero é porque decidiu não medir, não porque quebrou
-    expect(await ui.find({ type: 'Text', text: /no implementation|erro|Error/i })).toBeFalsy()
-    expect(await ui.find({ type: 'Text', text: c.ligado ? (c.medicaoHa === null || esperado === 1 ? /CPU/ : /Revisar relatório/) : /Monitor desligado/ })).toBeTruthy()
-    if (esperado === 1) expect(JSON.parse(arquivos.get('medicao.json') ?? '{}').a.ramTotal).toBe(17179869184)
-    await ui.unmount()
-  })
-}
-
 test('∨ recolhe: só os selos; ∧ abre de novo; guarda para as outras sessões', async ($, on) => {
   on('session.version', () => ({ value: { version: versao } }) as never)
   const gravado = new Map<string, string>()
@@ -220,5 +170,102 @@ test('motor antigo: a barra aparece com a seta em texto', async ($, on) => {
   } as never)
   expect(await svgCom(ui, 'Processador em uso 23%')).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^\s∨\s$/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+// Por último: estes testes medem de verdade e deixam a medição na memória do mod.
+// Uma medição só para todas as sessões: conta quantas vezes o script de medição roda de verdade.
+const CASOS: [string, { medicaoHa: number | null; travaHa: number | null; ligado: boolean; carga?: number }, number][] = [
+  ['outra sessão mediu há 1 s: só lê o arquivo', { medicaoHa: 1000, travaHa: null, ligado: true }, 0],
+  ['medição vencida: esta sessão mede', { medicaoHa: 60000, travaHa: null, ligado: true }, 1],
+  ['nunca mediu: esta sessão mede', { medicaoHa: null, travaHa: null, ligado: true }, 1],
+  ['vencida, mas outra sessão está medindo agora: espera', { medicaoHa: 60000, travaHa: 1000, ligado: true }, 0],
+  ['trava velha (a sessão fechou no meio): assume', { medicaoHa: 60000, travaHa: 30000, ligado: true }, 1],
+  ['Mac sobrecarregado: medição de 15 s ainda vale', { medicaoHa: 15000, travaHa: null, ligado: true, carga: 80 }, 0],
+  ['desligado pelo botão: não mede', { medicaoHa: null, travaHa: null, ligado: false }, 0],
+]
+for (const [nome, c, esperado] of CASOS) {
+  test(`medição compartilhada — ${nome}`, async ($, on) => {
+    let medicoes = 0
+    const arquivos = new Map<string, string>()
+    arquivos.set('monitor-config.json', JSON.stringify({ ligado: c.ligado }))
+    if (c.medicaoHa !== null) {
+      const em = Date.now() - c.medicaoHa
+      arquivos.set('medicao.json', JSON.stringify({ em, a: { ...amostra, em, carga: c.carga ?? 3.9 }, ticks: null, cmprs: {}, cmprsEm: 0 }))
+    }
+    if (c.travaHa !== null) arquivos.set('medicao.lock', JSON.stringify({ eu: 'outra-sessao', em: Date.now() - c.travaHa }))
+    const nomeArq = (p: string) => p.split('/').pop() ?? ''
+    on('fs.read', (_, e) => {
+      const t = arquivos.get(nomeArq(e.path))
+      if (t === undefined) throw new Error('não existe')
+      return { value: t } as never
+    })
+    on('fs.write', (_, e) => {
+      arquivos.set(nomeArq(e.path), String((e as { text?: string }).text ?? ''))
+      return { value: undefined } as never
+    })
+    on('session.info', () => ({ value: { transcriptPath: '/Users/x/.claude/projects/p/minha-sessao.jsonl' } }) as never)
+    on('process.run', (_, e) => {
+      const cmd = e.argv.join(' ')
+      if (cmd.includes('@@MEM')) medicoes += 1
+      return { value: { exitCode: 0, stdout: '@@MEM\n17179869184\n1\n@@PS\n1 0 100 0.1 /sbin/launchd\n', stderr: '' } } as never
+    })
+    const ui = await $.ui.mount({
+      plugin: 'monitor-mac', component: 'Pane', requestId: 'monitor-mac', surface: 'desktop',
+      props: { title: 'Monitor', isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+    } as never)
+    await ui.press({ key: 'medir' } as never)
+    expect(medicoes).toBe(esperado)
+    // sem erro na tela: o zero é porque decidiu não medir, não porque quebrou
+    expect(await ui.find({ type: 'Text', text: /no implementation|erro|Error/i })).toBeFalsy()
+    expect(await ui.find({ type: 'Text', text: c.ligado ? (c.medicaoHa === null || esperado === 1 ? /CPU/ : /Revisar relatório/) : /Monitor desligado/ })).toBeTruthy()
+    if (esperado === 1) expect(JSON.parse(arquivos.get('medicao.json') ?? '{}').a.ramTotal).toBe(17179869184)
+    await ui.unmount()
+  })
+}
+
+// Sessão pesada: cada chamada ao Claude demora. Depois de medir uma vez, a barra tem de desenhar
+// sem pedir nada a ele, lendo a cópia em memória.
+test('sessão lenta: a barra desenha sem chamar o Claude', { timeoutMs: 40000 }, async ($, on) => {
+  const arquivos = new Map<string, string>([['monitor-config.json', '{}']])
+  const nomeArq = (p: string) => p.split('/').pop() ?? ''
+  on('fs.read', (_, e) => {
+    const t = arquivos.get(nomeArq(e.path))
+    if (t === undefined) throw new Error('não existe')
+    return { value: t } as never
+  })
+  on('fs.write', (_, e) => {
+    arquivos.set(nomeArq(e.path), String((e as { text?: string }).text ?? ''))
+    return { value: undefined } as never
+  })
+  on('session.info', () => ({ value: { transcriptPath: '/Users/x/.claude/projects/p/minha-sessao.jsonl' } }) as never)
+  on('session.version', () => ({ value: { version: '2.1.345' } }) as never)
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '@@MEM\n17179869184\n1\n@@PS\n1 0 100 0.1 /sbin/launchd\n', stderr: '' } }) as never)
+  let lento = false
+  let chamadas = 0
+  on('state.get', async (_, e, next) => {
+    if (lento) {
+      chamadas += 1
+      await new Promise(r => setTimeout(r, 2000)) // 2 s por chamada, como numa sessão sobrecarregada
+    }
+    return next(e)
+  })
+  const painel = await $.ui.mount({
+    plugin: 'monitor-mac', component: 'Pane', requestId: 'monitor-mac', surface: 'desktop',
+    props: { title: 'Monitor', isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+  } as never)
+  await painel.press({ key: 'medir' } as never)
+  await painel.unmount()
+  lento = true
+  const inicio = Date.now()
+  const ui = await $.ui.mount({
+    plugin: 'monitor-mac', component: 'AbovePrompt', surface: 'desktop',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 9 }, view: {} },
+  } as never)
+  const ms = Date.now() - inicio
+  expect(await svgCom(ui, 'RAM em uso 0,0 GB') ?? (await ui.find({ type: 'Text', text: /RAM/ }))).toBeTruthy()
+  console.log('barra em', ms, 'ms com', chamadas, 'chamadas ao Claude')
+  expect(chamadas).toBe(0)
+  expect(ms).toBeLessThan(1500)
   await ui.unmount()
 })

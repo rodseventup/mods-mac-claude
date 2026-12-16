@@ -124,8 +124,10 @@ Um **pontinho laranja** no 🔔 ou no ✎ quer dizer que chegou coisa nova que v
 - **×**: desliga, ou seja, para de medir o Mac. Sobra um **⏻** (e os selos 🔔 e ✎); clique nele, ou use
   `/monitor`, para voltar. No painel Monitor, é o **⏻ desligar**.
 
-**Muitas sessões abertas?** Só uma mede e as outras leem o resultado. A leitura sai a cada 3 segundos e
-fica mais espaçada (até 30) quando há muitas sessões ou o Mac está sobrecarregado.
+**Muitas sessões abertas?** Os mods só trabalham na sessão que está **na sua tela**. As que ficam em
+segundo plano (ou que outra sessão abriu) não medem nada nem leem os Lembretes; ao voltar para uma
+delas, a barra se atualiza em poucos segundos. A leitura sai a cada 3 segundos e fica mais espaçada
+(até 30) quando o Mac está sobrecarregado.
 
 ### Linha 2: sessões do Claude abertas
 

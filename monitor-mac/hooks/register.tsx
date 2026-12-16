@@ -9,6 +9,17 @@ import type { Amostra, App, Sessao } from '../types'
 // arquivos ~/.claude/sessions/<pid>.json que cada sessão do Claude grava.
 
 const PAINEL = 'monitor-mac'
+// Cópia em memória do que a barra mostra. A barra lê daqui (sem chamar o Claude), e um valor só é
+// gravado quando muda. Numa sessão muito pesada (conversa de centenas de MB, dezenas de agentes)
+// cada chamada ao Claude demorava e a barra passava dos 30 s ("ran past its 30s budget").
+type Barra = {
+  agora?: Amostra | null
+  desligado?: boolean
+  minimizado?: boolean
+  pendSelos?: { id: string; texto: string; icone: string; cor: string; alt: string; novo: boolean }[]
+  acabou?: string[]
+}
+const barra: Barra = {}
 const TITULO = 'Monitor'
 const INTERVALO_MS = 3000
 const PONTOS_HISTORICO = 60 // 60 × 3 s = últimos 3 minutos
@@ -22,6 +33,19 @@ const inicio = atom({ plugin: 'monitor-mac', key: 'inicio' } as const, null, {
 const historico = atom({ plugin: 'monitor-mac', key: 'historico' } as const, [], {
   shape: 'historico-1',
 })
+// Grava no estado só quando o valor muda (cada gravação redesenha a barra de novo)
+async function guardar<K extends keyof Barra>(
+  $: EngineInterface,
+  nome: K,
+  valor: NonNullable<Barra[K]> | null,
+  gravar: (v: NonNullable<Barra[K]> | null) => Promise<unknown>,
+): Promise<void> {
+  if (nome in barra && JSON.stringify(barra[nome]) === JSON.stringify(valor)) return
+  barra[nome] = valor as Barra[K]
+  await gravar(valor)
+  $.ui.invalidate('ui.render') // garante o redesenho mesmo se o estado já tinha esse valor
+}
+
 // Selos 📝/🔔 do painel Pendências (ele grava o arquivo; aqui só desenhamos, na linha de cima)
 const pendSelos = atom({ plugin: 'monitor-mac', key: 'pendSelos' } as const, [], { shape: 'pendselos-3' })
 async function lerPendSelos($: EngineInterface): Promise<void> {
@@ -37,9 +61,9 @@ async function lerPendSelos($: EngineInterface): Promise<void> {
     const lista = velho
       ? []
       : (j.selos ?? []).map(x => ({ id: String(x.id ?? ''), texto: String(x.texto ?? ''), icone: String(x.icone ?? ''), cor: String(x.cor ?? '#6c7a89'), alt: String(x.alt ?? ''), novo: x.novo === true }))
-    await update($, pendSelos, () => lista)
+    await guardar($, 'pendSelos', lista, v => update($, pendSelos, () => v ?? []))
   } catch {
-    await update($, pendSelos, () => [])
+    await guardar($, 'pendSelos', [], v => update($, pendSelos, () => v ?? []))
   }
 }
 // Botão "desligar": vale para todas as sessões (arquivo monitor-config.json)
@@ -344,7 +368,7 @@ async function lerAcabou($: EngineInterface): Promise<Record<string, number>> {
 }
 async function publicarAcabou($: EngineInterface, j: Record<string, number>): Promise<void> {
   const ids = Object.keys(j).sort()
-  await update($, acabou, atual => (atual.length === ids.length && atual.every((x, i) => x === ids[i]) ? atual : ids))
+  await guardar($, 'acabou', ids, v => update($, acabou, () => v ?? []))
 }
 async function marcarAcabou($: EngineInterface, sessoes: Sessao[]): Promise<void> {
   try {
@@ -441,6 +465,10 @@ async function lerArquivo<T>($: EngineInterface, caminho: string): Promise<T | n
 }
 
 let meuPid = 0
+let temErro = false
+let contextoGuardado: Amostra['contexto'] = null
+let contextoEm = 0
+let pausaAte = 0 // Claude lento: espera antes de medir de novo
 let ultimaEm = 0 // medição já mostrada nesta sessão
 
 async function medirDeFato($: EngineInterface, pasta: string, antes: Medicao | null): Promise<Medicao> {
@@ -470,15 +498,16 @@ async function medirDeFato($: EngineInterface, pasta: string, antes: Medicao | n
 }
 
 async function medir($: EngineInterface, forcar = false): Promise<void> {
-  if (medindo) return
+  if (medindo || (!forcar && Date.now() < pausaAte)) return
   medindo = true
+  const comecoCiclo = Date.now()
   try {
     const pasta = await pastaDados($)
     const config = await lerArquivo<Config>($, `${pasta}/monitor-config.json`)
     const off = config?.ligado === false
     const mini = config?.minimizado === true
-    if ((await read($, desligado)) !== off) await update($, desligado, () => off)
-    if ((await read($, minimizado)) !== mini) await update($, minimizado, () => mini)
+    await guardar($, 'desligado', off, v => update($, desligado, () => v === true))
+    await guardar($, 'minimizado', mini, v => update($, minimizado, () => v === true))
     if (off) return // desligado pelo botão: não mede nada em nenhuma sessão
     const arqTrava = `${pasta}/medicao.lock`
     const eu = await idProprio($)
@@ -507,16 +536,29 @@ async function medir($: EngineInterface, forcar = false): Promise<void> {
     const a: Amostra = {
       ...lida,
       sessoes: lida.sessoes.map(x => ({ ...x, propria: x.pid === meuPid || (eu !== '' && x.sid === eu) })),
-      contexto: await lerContexto($),
+      contexto: await (async () => {
+        if (Date.now() - contextoEm >= 15000) {
+          contextoGuardado = await lerContexto($)
+          contextoEm = Date.now()
+        }
+        return contextoGuardado
+      })(),
     }
     void umaPorVez('acabou', () => marcarAcabou($, a.sessoes))
-    await update($, agora, () => a)
+    await guardar($, 'agora', a, v => update($, agora, () => v))
     if ((await read($, inicio)) === null) await update($, inicio, atual => atual ?? a)
     await update($, historico, lista => [...lista, a.ramTotal > 0 ? (a.ramUsada / a.ramTotal) * 100 : 0].slice(-PONTOS_HISTORICO))
-    if ((await read($, erro)) !== null) await update($, erro, () => null)
+    if (temErro) {
+      temErro = false
+      await update($, erro, () => null)
+    }
   } catch (falha) {
+    temErro = true
     await update($, erro, () => String(falha instanceof Error ? falha.message : falha))
   } finally {
+    // Uma volta inteira passou de 5 s: o Claude desta sessão está sobrecarregado. Espera 4× isso.
+    const gasto = Date.now() - comecoCiclo
+    pausaAte = gasto > 5000 ? Date.now() + Math.min(120000, gasto * 4) : 0
     medindo = false
   }
 }
@@ -662,14 +704,14 @@ function barraSvg(valor: number, cor: string): string {
 async function ligarTodas($: EngineInterface, sim: boolean): Promise<void> {
   const arq = `${await pastaDados($)}/monitor-config.json`
   await $.fs.write(arq, JSON.stringify({ ...(await lerArquivo<Config>($, arq)), ligado: sim }))
-  await update($, desligado, () => !sim)
+  await guardar($, 'desligado', !sim, v => update($, desligado, () => v === true))
   if (sim) await medir($)
 }
 // Minimiza ou restaura a barra em todas as sessões. Continua medindo.
 async function minimizarTodas($: EngineInterface, sim: boolean): Promise<void> {
   const arq = `${await pastaDados($)}/monitor-config.json`
   await $.fs.write(arq, JSON.stringify({ ...(await lerArquivo<Config>($, arq)), minimizado: sim }))
-  await update($, minimizado, () => sim)
+  await guardar($, 'minimizado', sim, v => update($, minimizado, () => v === true))
 }
 
 // Svg dentro de Button só é aceito a partir do Claude Code 2.1.345 (2.1.327 recusa e a barra inteira some).
@@ -697,22 +739,48 @@ const ICONE_JANELA = {
 const iconeJanelaSvg = (qual: keyof typeof ICONE_JANELA) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" width="18" height="18"><circle cx="9" cy="9" r="8.5" fill="#8a8a8a" fill-opacity="0.22"/><path d="${ICONE_JANELA[qual].d}" fill="none" stroke="#a8a8a8" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`
 
+// Só trabalha na sessão que está na tela. Teste de 16/12: o app só desenha a barra da sessão que
+// você está vendo; numa sessão em segundo plano (ou aberta por outra sessão) nada é desenhado.
+// Então: desenhou há pouco = está na tela. Fora da tela, a cada 15 s só pergunta "estou visível?"
+// (pede um redesenho, que custa nada se não estiver) e não mede nem lê arquivo nenhum.
+let vistoEm = 0
+let sondadoEm = 0
+const naTela = () => Date.now() - vistoEm < 45000
+function seVisivel($: EngineInterface, tarefa: () => unknown): void {
+  if (naTela()) {
+    void tarefa()
+    return
+  }
+  if (Date.now() - sondadoEm >= 15000) {
+    sondadoEm = Date.now()
+    $.ui.invalidate('ui.render')
+  }
+}
+
 let ligado = false
 /** Começa a mostrar a barra nesta sessão (uma vez só). Nunca abre o painel. */
 function ligar($: EngineInterface): void {
   if (ligado) {
+    vistoEm = Date.now()
     void medir($)
     return
   }
   ligado = true
-  void umaPorVez('pid', async () => {
-    const r = await $.process.run(['/bin/sh', '-c', 'echo $PPID'], { timeoutMs: 10000 })
-    meuPid = Number(r.stdout.trim()) || 0
-  }).then(() => medir($))
-  $.clock.every(INTERVALO_MS, () => medir($))
-  void lerPendSelos($)
-  void lerAcabou($).then(j => publicarAcabou($, j))
-  $.clock.every(10000, () => umaPorVez('selos', () => lerPendSelos($)))
+  let comecou = false
+  // Começa de verdade na primeira vez que a sessão aparece na tela
+  const primeiraVez = async () => {
+    if (comecou) return
+    comecou = true
+    await umaPorVez('pid', async () => {
+      const r = await $.process.run(['/bin/sh', '-c', 'echo $PPID'], { timeoutMs: 10000 })
+      meuPid = Number(r.stdout.trim()) || 0
+    })
+    void lerPendSelos($)
+    void lerAcabou($).then(j => publicarAcabou($, j))
+  }
+  $.clock.every(INTERVALO_MS, () => seVisivel($, async () => (await primeiraVez(), await medir($))))
+  $.clock.every(10000, () => seVisivel($, () => umaPorVez('selos', () => lerPendSelos($))))
+  seVisivel($, () => undefined) // primeira pergunta "estou na tela?" já agora
 }
 
 export const register: Register = on => {
@@ -746,15 +814,18 @@ export const register: Register = on => {
   // Faixa acima do campo de digitar: selos (temperatura, RAM, disco) na cor do
   // risco e as sessões do Claude como atalhos — clique troca de sessão.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    vistoEm = Date.now()
     if (e.props.hasSurvey) return next(e)
-    const off = (await read($, desligado)) === true
-    const mini = (await read($, minimizado)) === true
-    const a = await read($, agora)
+    const off = (barra.desligado ?? (await read($, desligado))) === true
+    const mini = (barra.minimizado ?? (await read($, minimizado))) === true
+    const a = barra.agora !== undefined ? barra.agora : await read($, agora)
     if (a === null && !off) return next(e)
     const elementos = $.ui.resolve(e)
     const { Box, Text, Button } = elementos
     const Svg = e.surface !== 'terminal' && 'Svg' in elementos ? elementos.Svg : undefined // o terminal não desenha Svg: usa texto
-    const pend = await read($, pendSelos)
+    // com a medição já em memória, o que ainda não chegou conta como vazio (chega em segundos)
+    const viva = barra.agora !== undefined
+    const pend = barra.pendSelos ?? (viva ? [] : await read($, pendSelos))
     const blocoPend =
       pend.length > 0 ? (
         <Box key="pendencias" flexDirection="row" alignItems="center" columnGap="xs">
@@ -851,7 +922,7 @@ export const register: Register = on => {
     // Pendências do Claude (das memórias): roxo, para não confundir com risco.
     // Ordem: a sessão atual sempre primeiro; as outras na ordem em que foram abertas
     // (fixa, para nada trocar de lugar embaixo do mouse).
-    const fimSet = new Set(await read($, acabou))
+    const fimSet = new Set(barra.acabou ?? (viva ? [] : await read($, acabou)))
     const outras = [...a.sessoes].sort((x, y) => Number(y.propria) - Number(x.propria) || x.pid - y.pid)
 
     return (
@@ -940,6 +1011,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PAINEL }, async ($, e) => {
+    vistoEm = Date.now()
     const elementos = $.ui.resolve(e)
     const { Box, Text, Button } = elementos
     const Svg = e.surface !== 'terminal' && 'Svg' in elementos ? elementos.Svg : undefined // o terminal não desenha Svg: usa texto

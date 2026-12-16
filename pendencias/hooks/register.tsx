@@ -8,6 +8,22 @@ import type { Externas, Lembrete, Novo, Pendencia } from '../types'
 // Na faixa acima do campo: só o aviso girando. Os selos 📝/🔔 vão para a linha de cima (faixa do Monitor, via pendencias-selos-<projeto>.json).
 
 const PAINEL = 'pendencias'
+
+// Só trabalha na sessão que está na tela (o app só desenha a barra dela). Fora da tela, a cada
+// 15 s só pede um redesenho para descobrir se voltou a aparecer, e não lê nem grava nada.
+let vistoEm = 0
+let sondadoEm = 0
+const naTela = () => Date.now() - vistoEm < 45000
+function seVisivel($: EngineInterface, tarefa: () => unknown): void {
+  if (naTela()) {
+    void tarefa()
+    return
+  }
+  if (Date.now() - sondadoEm >= 15000) {
+    sondadoEm = Date.now()
+    $.ui.invalidate('ui.render')
+  }
+}
 const TITULO = 'Pendências'
 const LISTA = 'Pendências'
 const APP = 'Monitor Agenda.app' // em bin/: lê e conclui lembretes com a permissão do macOS
@@ -633,6 +649,38 @@ async function visiveis($: EngineInterface): Promise<Externas | null> {
   return { ...ext, lembretes: ext.lembretes.filter(r => !feitos.has(r.id)) }
 }
 
+// O que a faixa mostra, calculado FORA do desenho (a cada 3 s, só na sessão que está na tela).
+// O desenho só lê daqui: numa sessão muito pesada cada chamada ao Claude demorava e o desenho
+// passava dos 30 s. Quando o resultado muda, pede o redesenho.
+type Faixa = { some: boolean; giros: string[]; novos: Novo[]; n: number }
+let faixaPend: Faixa | null = null
+async function montarFaixa($: EngineInterface): Promise<Faixa> {
+  const some = (await read($, semAviso)) === true
+  const ext = await visiveis($)
+  const okAgenda = new Set(await read($, agendaOk))
+
+  const caixa = ext?.lembretes.filter(r => r.lista === LISTA && paraHoje(r)) ?? []
+  const atrasados = ext?.lembretes.filter(r => r.atrasado && r.lista !== LISTA) ?? []
+  const deHoje = ext?.lembretes.filter(r => !r.atrasado && r.lista !== LISTA && (r.quando ?? '').startsWith('hoje')) ?? []
+
+
+  const giros = [
+    ...(ext?.eventos ?? []).filter(ev => !okAgenda.has(chaveEv(ev))).map(ev => `📅 ${ev.quando} · ${ev.titulo}`),
+    ...caixa.map(r => `${r.titulo.replace(/^📧\s*/, '✉ ')}${r.quando !== null ? ` · ${r.quando}` : ''}`),
+    ...atrasados.map(r => `🔔 atrasado ${r.quando ?? ''} · ${r.titulo}`),
+    ...deHoje.map(r => `🔔 ${r.quando ?? 'hoje'} · ${r.titulo}`),
+  ]
+  // Novidades ainda não vistas: linha própria, em destaque, até clicar ✓ visto ou abrir o painel.
+  const novos = (await read($, novidades)).filter(x => !x.visto)
+  return { some, giros, novos, n: await read($, giro) }
+}
+async function atualizarFaixa($: EngineInterface): Promise<void> {
+  const nova = await montarFaixa($)
+  const mudou = JSON.stringify(nova) !== JSON.stringify(faixaPend)
+  faixaPend = nova
+  if (mudou) $.ui.invalidate('ui.render')
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'pendencias', description: 'Abre o painel Pendências (agenda, lembretes, pendências do Claude)' })
@@ -661,14 +709,21 @@ export const register: Register = on => {
       },
       isDeferred: false,
     })
-    void lerExternas($, true)
-    void umaPorVez('claude', () => lerClaude($))
-    $.clock.every(60000, () => lerExternas($, true))
-    $.clock.every(60000, () => umaPorVez('claude', () => lerClaude($)))
-    void umaPorVez('janela', () => lerJanela($))
-    $.clock.every(3000, () => umaPorVez('janela', () => lerJanela($)))
-    $.clock.every(10000, () => umaPorVez('giro', async () => void (await update($, giro, n => (n + 1) % 1000))))
-    $.clock.every(10000, () => umaPorVez('selos', () => gravarSelos($)))
+    // Primeira leitura: quando a sessão aparece na tela pela primeira vez
+    let comecou = false
+    const comecar = () => {
+      if (comecou) return
+      comecou = true
+      void lerExternas($, true)
+      void umaPorVez('claude', () => lerClaude($))
+      void umaPorVez('janela', () => lerJanela($))
+    }
+    $.clock.every(3000, () => seVisivel($, () => (comecar(), umaPorVez('janela', async () => (await lerJanela($), await atualizarFaixa($))))))
+    $.clock.every(60000, () => seVisivel($, () => lerExternas($, true)))
+    $.clock.every(60000, () => seVisivel($, () => umaPorVez('claude', () => lerClaude($))))
+    $.clock.every(10000, () => seVisivel($, () => umaPorVez('giro', async () => void (await update($, giro, n => (n + 1) % 1000)))))
+    $.clock.every(10000, () => seVisivel($, () => umaPorVez('selos', () => gravarSelos($))))
+    seVisivel($, () => undefined)
 
     return next(e)
   })
@@ -689,30 +744,15 @@ export const register: Register = on => {
 
   // ---------- faixa: [📝 7] [🔔 9]  aviso girando ----------
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey || (await read($, semAviso)) === true) return next(e)
-    const ext = await visiveis($)
-    const cla = await read($, claude)
-    const okAgenda = new Set(await read($, agendaOk))
+    vistoEm = Date.now()
+    if (e.props.hasSurvey) return next(e)
+    const f = faixaPend ?? (await montarFaixa($))
+    if (f.some) return next(e)
+    const { giros, novos, n } = f
     const elementos = $.ui.resolve(e)
     const { Box, Text, Button } = elementos
-    const Svg = e.surface !== 'terminal' && 'Svg' in elementos ? elementos.Svg : undefined // o terminal não desenha Svg: usa texto
     const abrir = () => $.ui.open({ id: PAINEL, title: TITULO, focus: true })
-
-    const caixa = ext?.lembretes.filter(r => r.lista === LISTA && paraHoje(r)) ?? []
-    const atrasados = ext?.lembretes.filter(r => r.atrasado && r.lista !== LISTA) ?? []
-    const deHoje = ext?.lembretes.filter(r => !r.atrasado && r.lista !== LISTA && (r.quando ?? '').startsWith('hoje')) ?? []
-
-
-    const giros = [
-      ...(ext?.eventos ?? []).filter(ev => !okAgenda.has(chaveEv(ev))).map(ev => `📅 ${ev.quando} · ${ev.titulo}`),
-      ...caixa.map(r => `${r.titulo.replace(/^📧\s*/, '✉ ')}${r.quando !== null ? ` · ${r.quando}` : ''}`),
-      ...atrasados.map(r => `🔔 atrasado ${r.quando ?? ''} · ${r.titulo}`),
-      ...deHoje.map(r => `🔔 ${r.quando ?? 'hoje'} · ${r.titulo}`),
-    ]
-    // Novidades ainda não vistas: linha própria, em destaque, até clicar ✓ visto ou abrir o painel.
-    const novos = (await read($, novidades)).filter(x => !x.visto)
     if (giros.length === 0 && novos.length === 0) return next(e)
-    const n = await read($, giro)
     const aviso = giros.length > 0 ? giros[n % giros.length]! : null
     const textoNovo =
       novos.length === 1 ? `🆕 Novo: ${novos[0]!.titulo}` : `🆕 ${novos.length} novos: ${novos.map(x => x.titulo).join(' · ')}`
@@ -722,14 +762,14 @@ export const register: Register = on => {
       {novos.length > 0 && (
         <Box key="novos" flexDirection="row" alignItems="center" columnGap="xs" minWidth={0}>
           <Box key="novos-txt" flexShrink={1} minWidth={0}>
-            <Button key="novos-abrir" plain onPress={async () => { await marcarNovosVistos($); await abrir() }}>
+            <Button key="novos-abrir" plain onPress={async () => { await marcarNovosVistos($); await atualizarFaixa($); await abrir() }}>
               <Text size="caption" weight="semibold" color={COR_ATRASO} wrap="truncate-end">
                 {textoNovo}
               </Text>
             </Button>
           </Box>
           <Box key="novos-ok" flexShrink={0}>
-            <Button key="novos-visto" plain dimColor hover={{ scope: 'novos-visto' }} onPress={() => marcarNovosVistos($)}>
+            <Button key="novos-visto" plain dimColor hover={{ scope: 'novos-visto' }} onPress={async () => { await marcarNovosVistos($); await atualizarFaixa($) }}>
               <Text size="caption">✓ visto</Text>
             </Button>
           </Box>
@@ -753,6 +793,7 @@ export const register: Register = on => {
 
   // ---------- painel ----------
   on('ui.render', { component: 'Pane', requestId: PAINEL }, async ($, e) => {
+    vistoEm = Date.now()
     const elementos = $.ui.resolve(e)
     const { Box, Text, Button } = elementos
     const Svg = e.surface !== 'terminal' && 'Svg' in elementos ? elementos.Svg : undefined // o terminal não desenha Svg: usa texto
